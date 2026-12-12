@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+datos-edu/
+*.pem
+*.p12
+*.pfx
+*.cer
+*.key
+*.csr
+*.sqlite
+*.sqlite-*
+.env
