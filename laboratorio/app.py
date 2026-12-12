@@ -10,7 +10,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa, ec
 from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
 
 app = Flask(__name__)
-app.config.update(SECRET_KEY=secrets.token_hex(32), MAX_CONTENT_LENGTH=64*1024,
+app.config.update(SESSION_COOKIE_NAME="certifica360_session",SECRET_KEY=secrets.token_hex(32), MAX_CONTENT_LENGTH=64*1024,
                   SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Strict",
                   TRUSTED_HOSTS=["localhost","127.0.0.1"])
 DATA=Path(os.environ.get("EDU_DATA","./datos-edu")).resolve()
@@ -91,7 +91,7 @@ def getrow(c,sid):
 @app.before_request
 def csrf():
     if "csrf" not in session: session["csrf"]=secrets.token_urlsafe(32)
-    if request.method=="POST" and not hmac.compare_digest(session["csrf"],request.form.get("csrf","")): abort(403)
+    if request.method=="POST" and not hmac.compare_digest(session["csrf"],request.form.get("csrf","")): abort(403,"La sesión del formulario ha caducado. Vuelva a abrir el formulario desde el menú y repita la operación; no se ha guardado.")
 @app.after_request
 def headers(r):
     r.headers["Cache-Control"]="no-store"
