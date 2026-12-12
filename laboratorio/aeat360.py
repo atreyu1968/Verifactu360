@@ -65,7 +65,11 @@ def authenticate(peer):
     stored=x509.load_pem_x509_certificate(r[2])
     if stored.fingerprint(hashes.SHA256())!=cert.fingerprint(hashes.SHA256()): raise PermissionError("Certificado no registrado")
     return r[0]
-def hash_text(d): return "&".join(k+"="+d[k] for k in FIELDS+(RECT_FIELDS if d["TipoFactura"] in RECT else ()))
+OP_FIELDS=("IDEmisorFactura","NumSerieFactura","FechaExpedicionFactura","Sistema","IDOperacion","Motivo","Huella","FechaHoraHusoGenRegistro","TipoOperacion")
+def hash_text(d):
+    if "IDOperacion" in d:
+        return "&".join(k+"="+d[k] for k in OP_FIELDS+(("DescripcionOperacion","AltaOriginal") if d["TipoOperacion"]=="Subsanacion" else ()))
+    return "&".join(k+"="+d[k] for k in FIELDS+(RECT_FIELDS if d["TipoFactura"] in RECT else ())+(("DescripcionOperacion",) if "DescripcionOperacion" in d else ()))
 def hash_record(d): return hashlib.sha256(hash_text(d).encode("utf-8")).hexdigest().upper()
 def envelope(tag,fields):
     root=ET.Element("{"+SOAP+"}Envelope"); body=ET.SubElement(root,"{"+SOAP+"}Body")
@@ -76,16 +80,32 @@ def parse(raw,op="RegistroAlta"):
     text=raw.decode("utf-8")
     if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper(): raise ValueError("DTD no permitida")
     root=ET.fromstring(text)
-    if root.tag!="{"+SOAP+"}Envelope" or len(root)!=1 or root[0].tag!="{"+SOAP+"}Body" or len(root[0])!=1 or root[0][0].tag!="{"+NS+"}"+op: raise ValueError("Sobre SOAP incorrecto")
+    if root.tag!="{"+SOAP+"}Envelope" or len(root)!=1 or root[0].tag!="{"+SOAP+"}Body" or len(root[0])!=1: raise ValueError("Sobre SOAP incorrecto")
+    tag=root[0][0].tag
+    if op=="RegistroAlta" and tag in ("{"+NS+"}RegistroAnulacion","{"+NS+"}RegistroSubsanacion"):op=tag.split("}",1)[1]
+    if tag!="{"+NS+"}"+op:raise ValueError("Sobre SOAP incorrecto")
     d={}
     for e in root[0][0]:
         if not e.tag.startswith("{"+NS+"}") or len(e) or e.attrib: raise ValueError("Campo incorrecto")
         k=e.tag.split("}",1)[1]
         if k in d: raise ValueError("Campo repetido")
         d[k]=e.text or ""
-    if op=="RegistroAlta" and set(d)!=set(FIELDS+EXTRA+(RECT_FIELDS if d.get("TipoFactura") in RECT else ())): raise ValueError("Campos incorrectos")
+    if op=="RegistroAlta" and set(d)!=set(FIELDS+EXTRA+(RECT_FIELDS if d.get("TipoFactura") in RECT else ())+(("DescripcionOperacion",) if "DescripcionOperacion" in d else ())): raise ValueError("Campos incorrectos")
+    if op in ("RegistroAnulacion","RegistroSubsanacion"):
+        expected="Anulacion" if op=="RegistroAnulacion" else "Subsanacion"
+        if d.get("TipoOperacion")!=expected or set(d)!=set(OP_FIELDS+("HuellaRegistro",)+(("DescripcionOperacion","AltaOriginal") if expected=="Subsanacion" else ())):raise ValueError("Campos de operación incorrectos")
     return d
 def validate(d):
+    if "IDOperacion" in d:
+        if not re.fullmatch(r"EMP-EDU-[A-Z0-9]{4,16}",d["IDEmisorFactura"]) or not re.fullmatch(r"[A-Z0-9/-]{1,40}",d["NumSerieFactura"]) or not re.fullmatch(r"[A-Z0-9/-]{1,40}",d["Sistema"]) or not re.fullmatch(r"OP-EDU-[A-F0-9]{24}",d["IDOperacion"]):raise ValueError("Identidad de operación")
+        date.fromisoformat(d["FechaExpedicionFactura"])
+        if datetime.fromisoformat(d["FechaHoraHusoGenRegistro"]).tzinfo is None or not HEX.fullmatch(d["Huella"]):raise ValueError("Fecha o cadena")
+        if d["TipoOperacion"] not in ("Anulacion","Subsanacion") or d["Motivo"] not in ("OPERACION_INEXISTENTE","ERROR_TRANSCRIPCION_EDU"):raise ValueError("Motivo")
+        if (d["TipoOperacion"]=="Anulacion")!=(d["Motivo"]=="OPERACION_INEXISTENTE"):raise ValueError("Motivo incompatible")
+        if d["TipoOperacion"]=="Subsanacion" and (not HEX.fullmatch(d["AltaOriginal"]) or not re.fullmatch(r"[\w .,/-]{1,100}",d["DescripcionOperacion"])):raise ValueError("Subsanación")
+        if hash_record(d)!=d["HuellaRegistro"]:raise ValueError("Huella de operación")
+        return
+    if "DescripcionOperacion" in d and not re.fullmatch(r"[\w .,/-]{1,100}",d["DescripcionOperacion"]):raise ValueError("Descripción")
     if not re.fullmatch(r"EMP-EDU-[A-Z0-9]{4,16}",d["IDEmisorFactura"]): raise ValueError("Emisor")
     for k in ("NumSerieFactura","Sistema"):
         if not re.fullmatch(r"[A-Z0-9/-]{1,40}",d[k]): raise ValueError(k)
@@ -124,21 +144,32 @@ def receive(peer,raw):
     if d["IDEmisorFactura"]!=empresa: return 200,result("Incorrecto","EDU-REP","Certificado de otra empresa")
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
-        old=c.execute("SELECT xml FROM registros WHERE empresa=? AND numero=? AND fecha=?",(empresa,d["NumSerieFactura"],d["FechaExpedicionFactura"])).fetchone()
+        storage_id=d.get("IDOperacion",d["NumSerieFactura"])
+        old=c.execute("SELECT xml FROM registros WHERE empresa=? AND numero=? AND fecha=?",(empresa,storage_id,d["FechaExpedicionFactura"])).fetchone()
         if old:
             if parse(old["xml"])==d: return 200,result("Correcto","EDU-DUP","Registro ya recibido; reintento idempotente")
             return 200,result("Incorrecto","EDU-CONFLICTO","Identificador ya registrado con otros datos")
-        if d["TipoFactura"] in RECT:
+        if "IDOperacion" in d:
+            original=c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=? AND numero=? AND fecha=?",(empresa,d["Sistema"],d["NumSerieFactura"],d["FechaExpedicionFactura"])).fetchone()
+            if not original:return 200,result("Incorrecto","EDU-OP","Alta original no localizada")
+            o=parse(original["xml"])
+            if o.get("TipoFactura") not in ("F1","F2"):return 200,result("Incorrecto","EDU-OP","Solo altas ordinarias")
+            for prior in c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=?",(empresa,d["Sistema"])):
+                p=parse(prior["xml"])
+                if p.get("FacturaRectificada")==d["NumSerieFactura"] or ("IDOperacion" in p and p["NumSerieFactura"]==d["NumSerieFactura"] and p["FechaExpedicionFactura"]==d["FechaExpedicionFactura"] and (p["TipoOperacion"]=="Anulacion" or p["TipoOperacion"]==d["TipoOperacion"])):return 200,result("Incorrecto","EDU-OP","Operación previa incompatible")
+            if d["TipoOperacion"]=="Subsanacion" and (d["AltaOriginal"]!=o["HuellaRegistro"] or not o.get("DescripcionOperacion") or d["DescripcionOperacion"]==o["DescripcionOperacion"]):return 200,result("Incorrecto","EDU-OP","Descripción sin cambio o referencia incorrecta")
+        if d.get("TipoFactura") in RECT:
             original=c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=? AND numero=? AND fecha=?",(empresa,d["Sistema"],d["FacturaRectificada"],d["FechaRectificada"])).fetchone()
             if not original:return 200,result("Incorrecto","EDU-RECT","Factura original no localizada")
             o=parse(original["xml"])
             if o["TipoFactura"] not in ("F1","F2") or (o["TipoFactura"]=="F2")!=(d["TipoFactura"]=="R5") or any(d[k]!=o[v] for k,v in (("BaseRectificada","Base"),("CuotaRectificada","CuotaTotal"),("Impuesto","Impuesto"),("TipoImpositivo","TipoImpositivo"))):return 200,result("Incorrecto","EDU-RECT","Rectificación incompatible con el original")
             for prior in c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=?",(empresa,d["Sistema"])):
                 p=parse(prior["xml"])
+                if p.get("TipoOperacion")=="Anulacion" and p["NumSerieFactura"]==d["FacturaRectificada"]:return 200,result("Incorrecto","EDU-RECT","Original anulado")
                 if p.get("FacturaRectificada")==d["FacturaRectificada"] and p.get("FechaRectificada")==d["FechaRectificada"]:return 200,result("Incorrecto","EDU-RECT","Este supuesto admite una sola rectificación por factura")
         last=c.execute("SELECT huella FROM registros WHERE empresa=? AND sistema=? ORDER BY id DESC LIMIT 1",(empresa,d["Sistema"])).fetchone()
         if d["Huella"]!=(last["huella"] if last else ""): return 200,result("Incorrecto","EDU-CADENA","Referencia anterior no coincide")
-        c.execute("INSERT INTO registros(empresa,sistema,numero,fecha,huella,xml,recibido) VALUES (?,?,?,?,?,?,?)",(empresa,d["Sistema"],d["NumSerieFactura"],d["FechaExpedicionFactura"],d["HuellaRegistro"],raw,now().isoformat()))
+        c.execute("INSERT INTO registros(empresa,sistema,numero,fecha,huella,xml,recibido) VALUES (?,?,?,?,?,?,?)",(empresa,d["Sistema"],storage_id,d["FechaExpedicionFactura"],d["HuellaRegistro"],raw,now().isoformat()))
     return 200,result("Correcto","EDU-OK","Registro de laboratorio aceptado")
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
