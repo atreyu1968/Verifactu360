@@ -1,0 +1,32 @@
+name: Auditoría visual de sedes EDU
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'laboratorio/**'
+      - '.github/workflows/test-interfaz.yml'
+permissions:
+  contents: read
+jobs:
+  interfaz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    defaults:
+      run:
+        working-directory: laboratorio
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest -v test_interfaz.py
+        env:
+          EDU_CAPTURAS: ${{ runner.temp }}/capturas-edu
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Capturas-reales-sedes-EDU
+          path: ${{ runner.temp }}/capturas-edu
+          retention-days: 30
