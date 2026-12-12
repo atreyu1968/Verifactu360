@@ -15,6 +15,7 @@ import documentos
 import gestion, calculos
 import incidencias
 import noverifactu as nv
+import inspeccion360 as insp
 import zipfile
 from urllib.parse import urlparse, parse_qs
 
@@ -256,9 +257,26 @@ class Billing(unittest.TestCase):
             response=self.post("/no-vf/exportar")
             self.assertEqual(response.status_code,200)
             with zipfile.ZipFile(io.BytesIO(response.data)) as z:
-                self.assertEqual(set(z.namelist()),{"LEEME.txt","ca.pem","crl.pem","informe.json","factura/000001.xml","factura/000002.xml","evento/000001.xml","evento/000002.xml","evento/000003.xml","evento/000004.xml"})
+                self.assertEqual(set(z.namelist()),{"LEEME.txt","ca.pem","crl.pem","informe.json","manifiesto.xml","factura/000001.xml","factura/000002.xml","evento/000001.xml","evento/000002.xml","evento/000003.xml","evento/000004.xml"})
                 self.assertEqual(z.read("factura/000001.xml"),raw)
                 self.assertNotIn(b"PRIVATE KEY",z.read("ca.pem"))
+            ca,crl=nv.trust(f.DATA)
+            self.assertTrue(insp.inspect_zip(response.data,ca,crl)["valida"])
+            f.credential=None
+            result=self.post("/inspeccion",zip=(io.BytesIO(response.data),"inspeccion.zip"))
+            self.assertIn(b"superada",result.data)
+            f.install_cert(self.p12,self.pw)
+            for target,remove in [("factura/000002.xml",True),("factura/000001.xml",False)]:
+                buf=io.BytesIO()
+                with zipfile.ZipFile(io.BytesIO(response.data)) as src,zipfile.ZipFile(buf,"w") as dst:
+                    for n in src.namelist():
+                        if n==target and remove:continue
+                        data=src.read(n)
+                        if n==target:data=data.replace(b"1070.00",b"1071.00",1)
+                        dst.writestr(n,data)
+                result=insp.inspect_zip(buf.getvalue(),ca,crl)
+                self.assertFalse(result["valida"])
+                self.assertIn(target,result["faltantes"] if remove else result["alterados"])
             with nv.tx(f.DATA) as c:
                 c.execute("UPDATE archivo SET xml=? WHERE clase='factura' AND seq=1",(raw.replace(b"1070.00",b"1071.00",1),))
             self.assertTrue(any(not r["integridad"] for r in nv.audit(f)))
