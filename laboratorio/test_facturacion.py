@@ -12,6 +12,7 @@ import facturacion as f
 import envio
 import cotejo360 as cotejo
 import documentos
+import gestion, calculos
 from urllib.parse import urlparse, parse_qs
 
 class Billing(unittest.TestCase):
@@ -162,6 +163,37 @@ class Billing(unittest.TestCase):
         self.assertEqual(self.rows()[3]["numero"],"V-EDU-000002")
         self.assertEqual(self.rows()[3]["estado"],"Aceptada")
         self.assertTrue(all(ok for _,ok in f.audit("EMP-EDU-0001","erp")))
+    def test_multiline(self):
+        f.install_cert(self.p12,self.pw)
+        gestion.save_master(f,"clientes","CLI-EDU-03","Cliente de prueba EDU")
+        gestion.save_master(f,"articulos","S04","Cuadernos","12.50","3")
+        self.assertIn(b"Cuadernos",self.client.get("/erp/gestion/articulos").data)
+        self.assertIn(b"Cliente de prueba EDU",self.client.get("/erp/gestion/clientes").data)
+        self.assertEqual(self.client.get("/erp/borrador/nuevo").status_code,200)
+        lines=[{"concepto":"Servicios","cantidad":"2","precio":"500.00","descuento":"10","tipo":"7"},{"concepto":"Cuadernos","cantidad":"4","precio":"12.50","descuento":"0","tipo":"3"}]
+        did=gestion.save_draft(f,"erp","CLI-EDU-03","F1",lines)
+        self.assertEqual(len(self.rows()),0)
+        self.assertIn(b"1014.50",self.client.get("/erp/borrador/"+str(did)).data)
+        # 900 + 63 + 50 + 1.50 = 1014.50
+        r=self.post("/erp/borrador/"+str(did)+"/expedir",confirmar="on")
+        self.assertIn("/detalle/",r.location)
+        fid=self.rows()[0]["id"]
+        self.assertEqual(gestion.issue(f,"erp",did),fid)
+        self.assertEqual(len(self.rows()),1)
+        with self.assertRaises(ValueError):gestion.save_draft(f,"erp","CLI-EDU-03","F1",lines,did)
+        gestion.save_master(f,"clientes","CLI-EDU-03","Nombre cambiado EDU")
+        d=aeat.parse(self.rows()[0]["xml"])
+        self.assertEqual(d["ClienteEDU"],"Cliente de prueba EDU")
+        self.assertEqual((d["Base"],d["CuotaTotal"],d["ImporteTotal"]),("950.00","64.50","1014.50"))
+        self.assertIn(b"1014.50",self.client.get(r.location).data)
+        self.assertTrue(self.client.get("/erp/pdf/"+str(fid)).data.startswith(b"%PDF-"))
+        f.process();self.assertEqual(self.rows()[0]["estado"],"Aceptada")
+        self.assertTrue(all(ok for _,ok in f.audit("EMP-EDU-0001","erp")))
+        args={k:v[0] for k,v in parse_qs(urlparse(documentos.cotejo_url(d)).query).items()}
+        self.assertEqual(cotejo.lookup(**args),"found")
+        d["LineasEDU"]=d["LineasEDU"].replace("Cuadernos","Papel")
+        with self.assertRaises(ValueError):aeat.validate(d)
+        with self.assertRaises(ValueError):f.rectify("erp",fid,"R1","I","900.00")
     def test_csrf(self):
         self.assertEqual(self.client.post("/erp/conexion").status_code,403)
 if __name__=="__main__":unittest.main()
