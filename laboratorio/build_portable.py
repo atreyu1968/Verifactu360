@@ -29,6 +29,7 @@ set "PYTHONPATH="
 set "PYTHONNOUSERSITE=1"
 set "PYTHONUTF8=1"
 set "EDU_DATA=%~dp0datos-edu"
+if exist "%~dp0instalado.flag" set "EDU_DATA=%LOCALAPPDATA%\Administracion360 EDU\datos-edu"
 if not exist "runtime\pythonw.exe" (
   echo Extraiga todo el ZIP antes de iniciar.
   pause
