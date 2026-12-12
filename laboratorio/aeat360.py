@@ -2,6 +2,7 @@
 import os, ssl, sqlite3, hashlib, re, ipaddress
 from datetime import datetime, timezone, timedelta, date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import calculos
 from pathlib import Path
 from contextlib import closing
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -69,7 +70,7 @@ OP_FIELDS=("IDEmisorFactura","NumSerieFactura","FechaExpedicionFactura","Sistema
 def hash_text(d):
     if "IDOperacion" in d:
         return "&".join(k+"="+d[k] for k in OP_FIELDS+(("DescripcionOperacion","AltaOriginal") if d["TipoOperacion"]=="Subsanacion" else ()))
-    return "&".join(k+"="+d[k] for k in FIELDS+(RECT_FIELDS if d["TipoFactura"] in RECT else ())+(("DescripcionOperacion",) if "DescripcionOperacion" in d else ()))
+    return "&".join(k+"="+d[k] for k in FIELDS+(RECT_FIELDS if d["TipoFactura"] in RECT else ())+(("DescripcionOperacion",) if "DescripcionOperacion" in d else ())+(("LineasEDU","ClienteEDU") if "LineasEDU" in d else ()))
 def hash_record(d): return hashlib.sha256(hash_text(d).encode("utf-8")).hexdigest().upper()
 def envelope(tag,fields):
     root=ET.Element("{"+SOAP+"}Envelope"); body=ET.SubElement(root,"{"+SOAP+"}Body")
@@ -90,7 +91,7 @@ def parse(raw,op="RegistroAlta"):
         k=e.tag.split("}",1)[1]
         if k in d: raise ValueError("Campo repetido")
         d[k]=e.text or ""
-    if op=="RegistroAlta" and set(d)!=set(FIELDS+EXTRA+(RECT_FIELDS if d.get("TipoFactura") in RECT else ())+(("DescripcionOperacion",) if "DescripcionOperacion" in d else ())): raise ValueError("Campos incorrectos")
+    if op=="RegistroAlta" and set(d)!=set(FIELDS+EXTRA+(RECT_FIELDS if d.get("TipoFactura") in RECT else ())+(("DescripcionOperacion",) if "DescripcionOperacion" in d else ())+(("LineasEDU","ClienteEDU") if "LineasEDU" in d else ())): raise ValueError("Campos incorrectos")
     if op in ("RegistroAnulacion","RegistroSubsanacion"):
         expected="Anulacion" if op=="RegistroAnulacion" else "Subsanacion"
         if d.get("TipoOperacion")!=expected or set(d)!=set(OP_FIELDS+("HuellaRegistro",)+(("DescripcionOperacion","AltaOriginal") if expected=="Subsanacion" else ())):raise ValueError("Campos de operación incorrectos")
@@ -127,7 +128,11 @@ def validate(d):
     if not Decimal(0)<=rate<=Decimal(30): raise ValueError("Tipo impositivo")
     b,q,i=map(Decimal,(d["Base"],d["CuotaTotal"],d["ImporteTotal"]))
     if b+q!=i: raise ValueError("Importes incoherentes")
-    if rect and d["TipoRectificativa"]=="I":
+    if "LineasEDU" in d:
+        if rect or d["TipoImpositivo"]!="0" or not re.fullmatch(r"[\w .,/-]{1,70}",d["ClienteEDU"]):raise ValueError("Desglose educativo incompatible")
+        totals=calculos.unpack(d["LineasEDU"],d["Impuesto"])
+        if (d["Base"],d["CuotaTotal"],d["ImporteTotal"])!=(totals["base"],totals["cuota"],totals["total"]):raise ValueError("Desglose no coincide")
+    elif rect and d["TipoRectificativa"]=="I":
         target=b+Decimal(d["BaseRectificada"]); targetq=q+Decimal(d["CuotaRectificada"])
         if target<0 or (target*rate/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)!=targetq: raise ValueError("Diferencias incoherentes")
     elif min(b,q,i)<0 or (b*rate/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)!=q: raise ValueError("Importes incoherentes")
@@ -162,7 +167,7 @@ def receive(peer,raw):
             original=c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=? AND numero=? AND fecha=?",(empresa,d["Sistema"],d["FacturaRectificada"],d["FechaRectificada"])).fetchone()
             if not original:return 200,result("Incorrecto","EDU-RECT","Factura original no localizada")
             o=parse(original["xml"])
-            if o["TipoFactura"] not in ("F1","F2") or (o["TipoFactura"]=="F2")!=(d["TipoFactura"]=="R5") or any(d[k]!=o[v] for k,v in (("BaseRectificada","Base"),("CuotaRectificada","CuotaTotal"),("Impuesto","Impuesto"),("TipoImpositivo","TipoImpositivo"))):return 200,result("Incorrecto","EDU-RECT","Rectificación incompatible con el original")
+            if "LineasEDU" in o or o["TipoFactura"] not in ("F1","F2") or (o["TipoFactura"]=="F2")!=(d["TipoFactura"]=="R5") or any(d[k]!=o[v] for k,v in (("BaseRectificada","Base"),("CuotaRectificada","CuotaTotal"),("Impuesto","Impuesto"),("TipoImpositivo","TipoImpositivo"))):return 200,result("Incorrecto","EDU-RECT","Rectificación incompatible con el original")
             for prior in c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=?",(empresa,d["Sistema"])):
                 p=parse(prior["xml"])
                 if p.get("TipoOperacion")=="Anulacion" and p["NumSerieFactura"]==d["FacturaRectificada"]:return 200,result("Incorrecto","EDU-RECT","Original anulado")
