@@ -7,7 +7,7 @@ Ejemplo: base original 1000,00 EUR, IGIC 7 %, total 1070,00 EUR; base correcta 8
 
 El receptor comprueba la referencia a la factura original aceptada, empresa, sistema, tipo de factura, importes originales y encadenamiento. El PDF identifica la rectificación; el QR consulta su propio registro. En este piloto solo se admite una rectificación por original, con igual impuesto y tipo, y un único desglose. Las claves R1–R4 se seleccionan según el supuesto fiscal; el laboratorio no decide si legalmente procede cada motivo.
 
-No se ha implementado aún la anulación ni la subsanación del registro. No deben confundirse con una rectificativa. La factura rectificativa es un documento nuevo; la subsanación corrige datos de un registro, y la anulación se utiliza en los supuestos procedentes. No usar la rectificación como sustituto universal.
+La anulación y la subsanación educativas están implementadas en el procedimiento descrito en [OPERACIONES.md](OPERACIONES.md). No deben confundirse con una rectificativa. La factura rectificativa es un documento nuevo; la subsanación corrige datos de un registro, y la anulación se utiliza en los supuestos procedentes. No usar la rectificación como sustituto universal.
 
 El XML y la huella extendida de rectificativas son propios del laboratorio (incluyen metadatos educativos adicionales), no equivalen a los esquemas o algoritmos oficiales. Las facturas ordinarias anteriores mantienen su huella. No utilizar en producción.
 
