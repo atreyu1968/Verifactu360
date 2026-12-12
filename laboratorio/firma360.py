@@ -8,6 +8,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa,padding
 from cryptography.hazmat.primitives.serialization import pkcs7,pkcs12
 from asn1crypto import cms
 import configurador as cfg
+import firma_avanzada as avanzada
 
 MAX_DOC=20*1024*1024
 MAX_SIG=256*1024
@@ -53,14 +54,16 @@ def verify_document(document,signature,ca_raw,crl_raw):
 def launch():
     import tkinter as tk
     from tkinter import ttk,filedialog,messagebox,simpledialog
-    root=tk.Tk();root.title("Firma360 EDU · Firma electrónica");root.geometry("850x600");root.minsize(690,500)
+    root=tk.Tk();root.title("Firma360 EDU · Firma electrónica");root.geometry("850x670");root.minsize(690,570)
     ttk.Style(root).configure("TButton",padding=8)
     head=tk.Frame(root,bg="#245d84",padx=20,pady=16);head.pack(fill="x")
     tk.Label(head,text="Firma360 EDU",font=("Segoe UI",24,"bold"),fg="white",bg="#245d84").pack(anchor="w")
     tk.Label(head,text="Firma y verificación de documentos",fg="white",bg="#245d84",font=("Segoe UI",12)).pack(anchor="w")
     tk.Label(root,text="SIMULACIÓN EDUCATIVA · SOLO DOCUMENTOS FICTICIOS · SIN VALIDEZ LEGAL",bg="#fce8b5",fg="#654500",pady=8,wraplength=650).pack(fill="x")
     body=ttk.Frame(root,padding=18);body.pack(fill="both",expand=True)
-    doc=tk.StringVar();p12=tk.StringVar();sig=tk.StringVar()
+    doc=tk.StringVar();p12=tk.StringVar();sig=tk.StringVar();mode=tk.StringVar(value="CMS separado (.p7s)")
+    ttk.Label(body,text="Formato de firma",font=("Segoe UI",11,"bold")).pack(anchor="w")
+    ttk.Combobox(body,textvariable=mode,state="readonly",values=("CMS separado (.p7s)","PDF incrustado (PAdES)","XML incrustado (XAdES)")).pack(fill="x")
     def choose(var,types):
         path=filedialog.askopenfilename(parent=root,filetypes=types)
         if path:var.set(path)
@@ -85,14 +88,28 @@ def launch():
         password=simpledialog.askstring("Certificado educativo","Contraseña P12:",show="*",parent=root)
         if password is None:return
         ca=cfg.trusted_ca();crl=cfg.local_get("/crl.pem")
-        raw=sign_document(data,bundle,password.encode(),ca,crl)
-        path=filedialog.asksaveasfilename(parent=root,defaultextension=".p7s",initialfile=Path(doc.get()).name+".p7s",filetypes=[("Firma CMS","*.p7s")])
+        selected=mode.get()
+        if selected.startswith("PDF"):
+            raw=avanzada.sign_pdf(data,bundle,password.encode(),ca,crl);ext=".pdf"
+        elif selected.startswith("XML"):
+            raw=avanzada.sign_xml(data,bundle,password.encode(),ca,crl);ext=".xml"
+        else:
+            raw=sign_document(data,bundle,password.encode(),ca,crl);ext=".p7s"
+        path=filedialog.asksaveasfilename(parent=root,defaultextension=ext,initialfile=Path(doc.get()).name+".p7s" if ext==".p7s" else Path(doc.get()).stem+"-firmado-EDU"+ext,filetypes=[("Archivo firmado","*"+ext)])
         if not path:return
-        cfg.write_new(path,raw);sig.set(path)
-        display("Firma CMS separada guardada. El documento original no se modifica.\n"+path+"\nConserve juntos el original y la firma. Pulse Verificar firma.")
+        cfg.write_new(path,raw)
+        if ext==".p7s":sig.set(path)
+        else:doc.set(path)
+        display("Archivo firmado guardado. El original no se sobrescribe.\n"+path+"\n"+("Conserve juntos el original y la firma." if ext==".p7s" else "La firma está dentro del nuevo documento.")+" Pulse Verificar firma.")
     def verify():
-        data=read_file(doc.get(),MAX_DOC);raw=read_file(sig.get(),MAX_SIG)
+        data=read_file(doc.get(),MAX_DOC)
         ca=cfg.trusted_ca();crl=cfg.local_get("/crl.pem")
+        selected=mode.get()
+        if not selected.startswith("CMS"):
+            r=avanzada.verify_pdf(data,ca,crl) if selected.startswith("PDF") else avanzada.verify_xml(data,ca,crl)
+            display(("VÁLIDA EN EL LABORATORIO" if r["valida"] else "NO VÁLIDA EN EL LABORATORIO")+"\nIntegridad: "+str(r["integridad"])+"\nCobertura completa: "+str(r["cobertura_completa"])+"\nEstado actual: "+r["estado"]+"\nTitular: "+r["titular"]+"\nSin sello de tiempo de confianza.")
+            return
+        raw=read_file(sig.get(),MAX_SIG)
         r=verify_document(data,raw,ca,crl)
         display(("VÁLIDA EN EL LABORATORIO" if r["valida"] else "NO VÁLIDA EN EL LABORATORIO")+"\nIntegridad: "+("Correcta" if r["integridad"] else "Incorrecta")+"\nConfianza: "+("CA educativa" if r["confianza"] else "No comprobada")+"\nEstado actual: "+r["estado"]+"\nTitular: "+r["titular"]+"\nEmisor: "+r["emisor"]+"\nSerie: "+r["serie"]+"\nSHA-256 documento: "+r["huella_documento"]+"\nNo incluye sello de tiempo de confianza.")
     row=ttk.Frame(body);row.pack(fill="x",pady=(12,0))
