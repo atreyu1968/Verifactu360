@@ -1,0 +1,13 @@
+# Auditoría didáctica · 12/12/2026
+Materiales v1.1. Alcance congelado. Seis SCORM exclusivamente de guía, seis entregas únicas, 12 h guiadas y 18 autónomas.
+
+## Prueba técnica
+El recorrido ampliado test_recorrido.py ejecuta cuatro procesos reales mediante HTTP y TLS mutuo, con directorio temporal, en Windows y Ubuntu. Ambos trabajos de la ejecución [48976901414](https://github.com/atreyu1968/Verifactu360/actions/runs/48976901414) finalizaron correctamente y conservaron evidencias de prueba. Resultados: certificado educativo de representante, ordinaria 1070 EUR, gratuita 267,50 EUR, multilínea 1014,50 EUR y enlace de huellas; pérdida de respuesta para factura 535 EUR, respuesta EDU-DUP y XML intacto; rectificativa -214 EUR (resultado 856 EUR), anulación independiente, subsanación independiente, PDF firmado y revisión incremental rechazada; archivo local 1070 EUR, exportación e inspección válida, detección de XML ausente en copia; nueve registros en receptor y ninguno adicional por NO VERI*FACTU; reinicio y persistencia. Los artefactos de Actions se conservan 30 días.
+
+## Materiales
+En el entorno de creación se extrajo el ZIP consolidado, se comprobó la integridad y el manifiesto de los seis SCORM; con Chromium se recorrieron 66 pantallas, se verificó reanudación con API simulada, ausencia de escrituras de puntuación y estado de superación, anchuras 390/768/1024/1366 en tres pantallas de cada guía, temporizadores de 120 min y las seis plantillas PDF de una página. Se sincronizaron recursos internos y externos de UD01; se corrigió la etiqueta de captura UD02 en plantilla externa y SCORM; se comprobó el enlace UD05 corregido previamente. Se generó un nuevo ZIP de curso 1.1 y seis modelos de entregables con archivos de la ejecución Windows. Se facilitaron los binarios en la conversación, no en el repositorio.
+
+Los modelos docentes no son entregas de un participante humano. Las capturas UD01/02/05 representan resultados registrados por la prueba, rotulados como no capturas de Windows. UD04/06 muestran renderizados posteriores de respuestas HTTP reales guardadas. Los datos son ficticios, sin P12 o claves privadas. El expediente NO VERI*FACTU de la ejecución pertenece a una CA temporal, no se puede dar por confiable en otra instalación.
+
+## Pendiente antes de impartir
+Importar SCORM en AulaTIC real sin calificación, verificar instalación BAT y GUI Windows físico, comprobar comprensión y duración con un participante piloto; no se ha medido el tiempo humano. Revalidar normativa al impartir (nota AEAT a 12/12/2026: antes del 6/10/2028). No afirmar conformidad reglamentaria del laboratorio. No se requiere otro módulo, examen, ni entregable final adicional.
