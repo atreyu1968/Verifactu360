@@ -110,7 +110,13 @@ def export(f):
                 z.writestr("LEEME.txt","SIMULACION EDUCATIVA. XML y huellas propios. Sin validez fiscal. CA y CRL son públicas. No contiene claves privadas.")
                 z.writestr("ca.pem",ca);z.writestr("crl.pem",crl)
                 z.writestr("informe.json",canonical({"empresa":e,"sistema":SYSTEM,"fecha":stamp(),"comprobaciones":checks}))
-                for r in rows:z.writestr(f"{r['clase']}/{r['seq']:06d}.xml",r["xml"])
+                inventory={}
+                for r in rows:
+                    name=f"{r['clase']}/{r['seq']:06d}.xml"
+                    z.writestr(name,r["xml"]);inventory[name]=hashlib.sha256(r["xml"]).hexdigest().upper()
+                manifest=etree.Element("ManifiestoEducativo")
+                etree.SubElement(manifest,"DatosCanonicos").text=canonical({"empresa":e,"sistema":SYSTEM,"fecha":stamp(),"archivos":inventory})
+                z.writestr("manifiesto.xml",av.sign_xml(etree.tostring(manifest),bundle,pw,ca,crl))
             return out.getvalue()
 PAGE="""<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NO VERI*FACTU EDU</title><style>
 *{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#24374a;font:15px/1.5 Arial,sans-serif}header{background:#23534f;color:white;padding:22px 5%}header h1{margin:0}.warn{background:#fce8b5;padding:10px;text-align:center;font-weight:bold}nav{background:white;padding:12px 5%;border-bottom:1px solid #ccd7e0}a{color:#23534f}main{max-width:1100px;margin:20px auto;background:white;border:1px solid #ccd7e0;padding:24px}label{display:block;font-weight:bold;margin:10px 0}input,select{width:100%;display:block;padding:9px;font:inherit;border:1px solid #9aafbf}button{background:#23534f;color:white;padding:10px 16px;border:0;border-radius:4px;font:inherit;margin:8px 0}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:9px;border-bottom:1px solid #dce5ec;overflow-wrap:anywhere}th{background:#e8f0f6}.info{background:#edf5fa;padding:12px;margin:12px 0}footer{text-align:center;padding:20px}
