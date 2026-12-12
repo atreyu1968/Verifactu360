@@ -26,3 +26,12 @@ jobs:
       - run: python -m pip install -r requirements.txt requests
       - run: python -m compileall -q .
       - run: python -m unittest -v test_recorrido.py
+        env:
+          EDU_EVIDENCIAS: ${{ runner.temp }}/evidencias-edu
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: evidencias-auditoria-${{ matrix.os }}
+          path: ${{ runner.temp }}/evidencias-edu
+          retention-days: 30
+          if-no-files-found: error
