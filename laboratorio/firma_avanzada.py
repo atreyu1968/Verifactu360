@@ -15,7 +15,7 @@ from pyhanko.sign.validation.settings import KeyUsageConstraints
 from pyhanko_certvalidator import ValidationContext
 from pyhanko_certvalidator.registry import SimpleCertificateStore
 from lxml import etree
-from signxml import methods
+from signxml import methods, SignatureMethod, DigestAlgorithm
 from signxml.xades import XAdESSigner,XAdESVerifier,XAdESSignatureConfiguration
 import configurador as cfg
 
@@ -65,7 +65,8 @@ def sign_xml(data,bundle,password,ca,crl):
     key,cert=identity(bundle,password,ca,crl);root=xml_root(data)
     if root.xpath("descendant-or-self::ds:Signature",namespaces={"ds":DS}):raise ValueError("XML previamente firmado no admitido")
     # Reference the complete document root, not an arbitrary nested element.
-    signed=XAdESSigner(method=methods.enveloped,signature_algorithm="rsa-sha256",digest_algorithm="sha256").sign(root,key=key,cert=[cert],reference_uri="")
+    if root.get("Id") is not None or root.get("ID") is not None:raise ValueError("Este perfil educativo exige una raíz sin atributo Id o ID.")
+    signed=XAdESSigner(method=methods.enveloped,signature_algorithm="rsa-sha256",digest_algorithm="sha256").sign(root,key=key,cert=[cert])
     return etree.tostring(signed,encoding="UTF-8",xml_declaration=True)
 def verify_xml(data,ca,crl):
     root=xml_root(data)
@@ -74,10 +75,11 @@ def verify_xml(data,ca,crl):
     sig=sigs[0]
     refs=sig.xpath("./ds:SignedInfo/ds:Reference",namespaces={"ds":DS})
     if len(refs)!=3 or sum(r.get("URI")=="" for r in refs)!=1 or any(not (r.get("URI","").startswith("#") or r.get("URI")=="") for r in refs):raise ValueError("Referencias XML fuera del perfil")
+    if any(t.get("Algorithm") not in (DS+"enveloped-signature","http://www.w3.org/2000/09/xmldsig#enveloped-signature","http://www.w3.org/2006/12/xml-c14n11","http://www.w3.org/TR/2001/REC-xml-c14n-20010315","http://www.w3.org/2001/10/xml-exc-c14n#") for t in sig.xpath("./ds:SignedInfo/ds:Reference/ds:Transforms/ds:Transform",namespaces={"ds":DS})):raise ValueError("Transformación fuera del perfil educativo")
     certs=sig.xpath("./ds:KeyInfo/ds:X509Data/ds:X509Certificate",namespaces={"ds":DS})
     if len(certs)!=1:raise ValueError("Certificado único requerido")
     cert=x509.load_der_x509_certificate(base64.b64decode("".join(certs[0].text.split()),validate=True))
     status=check(cert,ca,crl)
-    results=XAdESVerifier().verify(root,x509_cert=pem(cert),expect_config=XAdESSignatureConfiguration(expect_references=3,location="./"))
+    results=XAdESVerifier().verify(root,x509_cert=pem(cert),expect_config=XAdESSignatureConfiguration(expect_references=3,location="./",signature_methods=frozenset({SignatureMethod.RSA_SHA256}),digest_algorithms=frozenset({DigestAlgorithm.SHA256})))
     if not any(r.signed_xml is not None and r.signed_xml.tag==root.tag for r in results):raise ValueError("No consta firma de la raíz")
     return {"valida":status=="Vigente","integridad":True,"cobertura_completa":True,"estado":status,"titular":cert.subject.rfc4514_string()}
