@@ -1,0 +1,50 @@
+name: Distribución portátil Windows EDU
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'laboratorio/**'
+      - '.github/workflows/portable-windows.yml'
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Construir distribución con dependencias
+        shell: pwsh
+        run: python laboratorio/build_portable.py "$env:RUNNER_TEMP\Administracion360 EDU"
+      - name: Verificar distribución reubicada y BAT
+        shell: pwsh
+        run: |
+          $dest = "$env:RUNNER_TEMP\Laboratorio EDU prueba"
+          Move-Item "$env:RUNNER_TEMP\Administracion360 EDU" $dest
+          Set-Location $dest
+          & .\Iniciar360.bat --comprobar
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PYTHONHOME = "$dest\runtime"
+          $env:PYTHONPATH = ""
+          $env:PYTHONNOUSERSITE = "1"
+          $env:PYTHONUTF8 = "1"
+          & .\runtime\python.exe -c "import sys,pathlib; assert pathlib.Path(sys.prefix).resolve()==(pathlib.Path.cwd()/'runtime').resolve()"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\runtime\python.exe -m unittest -v test_recorrido.py
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # No incluir datos, evidencias ni credenciales de las pruebas.
+          if (Test-Path datos-edu) { Remove-Item -Recurse -Force datos-edu }
+          Get-ChildItem -Filter "test_*.py" | Remove-Item
+          Get-ChildItem -Directory -Recurse -Filter __pycache__ | Remove-Item -Recurse -Force
+      - name: Empaquetar versión comprobada
+        uses: actions/upload-artifact@v4
+        with:
+          name: Administracion360-EDU-Windows-x64
+          path: ${{ runner.temp }}/Laboratorio EDU prueba/
+          retention-days: 90
+          if-no-files-found: error
+          compression-level: 6
