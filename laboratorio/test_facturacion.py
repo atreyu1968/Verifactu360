@@ -10,12 +10,15 @@ import app as lab
 import aeat360 as aeat
 import facturacion as f
 import envio
+import cotejo360 as cotejo
+import documentos
+from urllib.parse import urlparse, parse_qs
 
 class Billing(unittest.TestCase):
     def setUp(self):
         self.temp=tempfile.TemporaryDirectory()
-        self.old=(lab.DATA,aeat.DATA,f.DATA,os.environ.get("EDU_CA_PASSWORD"))
-        lab.DATA=aeat.DATA=f.DATA=Path(self.temp.name)
+        self.old=(lab.DATA,aeat.DATA,f.DATA,cotejo.DATA,os.environ.get("EDU_CA_PASSWORD"))
+        lab.DATA=aeat.DATA=f.DATA=cotejo.DATA=Path(self.temp.name)
         os.environ["EDU_CA_PASSWORD"]="educativo-solo-pruebas-123"
         lab.init();_,ca=lab.ca()
         key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
@@ -36,7 +39,7 @@ class Billing(unittest.TestCase):
     def tearDown(self):
         self.patcher.stop();self.server.shutdown();self.server.server_close();self.thread.join()
         f.credential=None;f.offline=False
-        lab.DATA,aeat.DATA,f.DATA,old=self.old
+        lab.DATA,aeat.DATA,f.DATA,cotejo.DATA,old=self.old
         if old is None:os.environ.pop("EDU_CA_PASSWORD",None)
         else:os.environ["EDU_CA_PASSWORD"]=old
         self.temp.cleanup()
@@ -70,6 +73,32 @@ class Billing(unittest.TestCase):
         with self.assertRaises(ValueError):f.emit("libre","CLI-EDU-01","S01","1","1.00","7","F2")
         with lab.tx() as c:c.execute("UPDATE solicitudes SET estado='Revocado',revocado=? WHERE id=?",(lab.now().isoformat(),"SOL-EDU-TEST"))
         with self.assertRaises(PermissionError):f.emit("erp","CLI-EDU-01","S01","1","1.00","7","F1")
+    def test_pdf_cotejo(self):
+        f.install_cert(self.p12,self.pw)
+        f.offline=True
+        fid=f.emit("erp","CLI-EDU-01","S01","1","1000.00","7","F1")
+        row=self.rows()[0]
+        d=aeat.parse(row["xml"])
+        link=documentos.cotejo_url(d)
+        args={k:v[0] for k,v in parse_qs(urlparse(link).query).items()}
+        self.assertEqual(urlparse(link).hostname,"127.0.0.1")
+        self.assertEqual(cotejo.lookup(**args),"missing")
+        pdf=self.client.get("/erp/pdf/"+str(fid))
+        self.assertEqual(pdf.status_code,200)
+        self.assertTrue(pdf.data.startswith(b"%PDF-"))
+        self.assertIn(b"127.0.0.1:8768/cotejo",pdf.data)
+        self.assertEqual(self.client.get("/libre/pdf/"+str(fid)).status_code,404)
+        self.assertIn(b"Descargar factura PDF",self.client.get("/erp/detalle/"+str(fid)).data)
+        f.offline=False;f.process()
+        self.assertEqual(cotejo.lookup(**args),"found")
+        self.assertEqual(cotejo.lookup(**{**args,"importe":"1071.00"}),"missing")
+        self.assertEqual(cotejo.lookup(**{**args,"nif":"REAL"}),"invalid")
+        result=cotejo.app.test_client().get("/cotejo",query_string=args)
+        self.assertIn(b"Factura localizada",result.data)
+        self.assertNotIn(b"Comercial Insular",result.data)
+        self.assertNotIn(b"Servicios administrativos",result.data)
+        f.credential=None
+        self.assertEqual(self.client.get("/erp/pdf/"+str(fid)).status_code,403)
     def test_csrf(self):
         self.assertEqual(self.client.post("/erp/conexion").status_code,403)
 if __name__=="__main__":unittest.main()
