@@ -1,0 +1,154 @@
+"""AEAT360 EDU: receptor local independiente. Protocolo SOAP educativo, no oficial."""
+import os, ssl, sqlite3, hashlib, re, ipaddress
+from datetime import datetime, timezone, timedelta, date
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pathlib import Path
+from contextlib import closing
+from http.server import HTTPServer, BaseHTTPRequestHandler
+from xml.etree import ElementTree as ET
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.x509.oid import NameOID, ExtendedKeyUsageOID
+
+DATA=Path(os.environ.get("EDU_DATA","./datos-edu")).resolve()
+SOAP="http://schemas.xmlsoap.org/soap/envelope/"
+NS="urn:fp360:aeat:educativo:v1"
+ET.register_namespace("soap",SOAP)
+ET.register_namespace("edu",NS)
+FIELDS=("IDEmisorFactura","NumSerieFactura","FechaExpedicionFactura","TipoFactura","CuotaTotal","ImporteTotal","Huella","FechaHoraHusoGenRegistro")
+EXTRA=("Sistema","Base","Impuesto","TipoImpositivo","HuellaRegistro")
+MONEY=re.compile(r"\d{1,10}\.\d{2}")
+HEX=re.compile(r"[A-F0-9]{64}")
+def now(): return datetime.now(timezone.utc)
+def db():
+    c=sqlite3.connect(DATA/"aeat.sqlite",timeout=10)
+    c.row_factory=sqlite3.Row
+    return c
+def init():
+    if not (DATA/"ca-cert.pem").is_file() or not (DATA/"laboratorio.sqlite").is_file():
+        raise RuntimeError("Inicialice primero Certifica360 EDU.")
+    with closing(db()) as c,c:
+        c.execute("""CREATE TABLE IF NOT EXISTS registros(id INTEGER PRIMARY KEY,empresa TEXT NOT NULL,sistema TEXT NOT NULL,numero TEXT NOT NULL,fecha TEXT NOT NULL,huella TEXT NOT NULL,xml BLOB NOT NULL,recibido TEXT NOT NULL,UNIQUE(empresa,numero,fecha))""")
+def tls_files():
+    kf,cf=DATA/"aeat-server-key.pem",DATA/"aeat-server.pem"
+    if not kf.exists() and not cf.exists():
+        k=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        name=x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"AEAT360 EDU servidor local")])
+        cert=(x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(k.public_key())
+              .serial_number(x509.random_serial_number()).not_valid_before(now()-timedelta(minutes=5)).not_valid_after(now()+timedelta(days=365))
+              .add_extension(x509.BasicConstraints(ca=False,path_length=None),critical=True)
+              .add_extension(x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address("127.0.0.1")),x509.DNSName("localhost")]),critical=False)
+              .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]),critical=False).sign(k,hashes.SHA256()))
+        with os.fdopen(os.open(kf,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600),"wb") as f: f.write(k.private_bytes(serialization.Encoding.PEM,serialization.PrivateFormat.PKCS8,serialization.NoEncryption()))
+        with cf.open("xb") as f: f.write(cert.public_bytes(serialization.Encoding.PEM))
+    if not kf.is_file() or not cf.is_file(): raise RuntimeError("Identidad TLS incompleta.")
+    return kf,cf
+def context():
+    k,c=tls_files()
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+    ctx.load_cert_chain(str(c),str(k))
+    ctx.load_verify_locations(cafile=str(DATA/"ca-cert.pem"))
+    ctx.verify_mode=ssl.CERT_REQUIRED
+    return ctx
+def authenticate(peer):
+    cert=x509.load_der_x509_certificate(peer)
+    ca=x509.load_pem_x509_certificate((DATA/"ca-cert.pem").read_bytes())
+    cert.verify_directly_issued_by(ca)
+    if not cert.not_valid_before_utc<=now()<=cert.not_valid_after_utc: raise PermissionError("Vigencia")
+    with closing(sqlite3.connect(DATA/"laboratorio.sqlite")) as c:
+        r=c.execute("SELECT empresa,estado,cert FROM solicitudes WHERE serial=?",(str(cert.serial_number),)).fetchone()
+    if not r or r[1]!="Emitido": raise PermissionError("Certificado no activo")
+    stored=x509.load_pem_x509_certificate(r[2])
+    if stored.fingerprint(hashes.SHA256())!=cert.fingerprint(hashes.SHA256()): raise PermissionError("Certificado no registrado")
+    return r[0]
+def hash_text(d): return "&".join(k+"="+d[k] for k in FIELDS)
+def hash_record(d): return hashlib.sha256(hash_text(d).encode("utf-8")).hexdigest().upper()
+def envelope(tag,fields):
+    root=ET.Element("{"+SOAP+"}Envelope"); body=ET.SubElement(root,"{"+SOAP+"}Body")
+    op=ET.SubElement(body,"{"+NS+"}"+tag)
+    for k,v in fields.items(): ET.SubElement(op,"{"+NS+"}"+k).text=str(v)
+    return ET.tostring(root,encoding="utf-8",xml_declaration=True)
+def parse(raw,op="RegistroAlta"):
+    text=raw.decode("utf-8")
+    if "<!DOCTYPE" in text.upper() or "<!ENTITY" in text.upper(): raise ValueError("DTD no permitida")
+    root=ET.fromstring(text)
+    if root.tag!="{"+SOAP+"}Envelope" or len(root)!=1 or root[0].tag!="{"+SOAP+"}Body" or len(root[0])!=1 or root[0][0].tag!="{"+NS+"}"+op: raise ValueError("Sobre SOAP incorrecto")
+    d={}
+    for e in root[0][0]:
+        if not e.tag.startswith("{"+NS+"}") or len(e) or e.attrib: raise ValueError("Campo incorrecto")
+        k=e.tag.split("}",1)[1]
+        if k in d: raise ValueError("Campo repetido")
+        d[k]=e.text or ""
+    if op=="RegistroAlta" and set(d)!=set(FIELDS+EXTRA): raise ValueError("Campos incorrectos")
+    return d
+def validate(d):
+    if not re.fullmatch(r"EMP-EDU-[A-Z0-9]{4,16}",d["IDEmisorFactura"]): raise ValueError("Emisor")
+    for k in ("NumSerieFactura","Sistema"):
+        if not re.fullmatch(r"[A-Z0-9/-]{1,40}",d[k]): raise ValueError(k)
+    date.fromisoformat(d["FechaExpedicionFactura"])
+    t=datetime.fromisoformat(d["FechaHoraHusoGenRegistro"])
+    if t.tzinfo is None: raise ValueError("Fecha sin huso")
+    if d["TipoFactura"] not in ("F1","F2"): raise ValueError("Tipo de factura")
+    for k in ("Base","CuotaTotal","ImporteTotal"):
+        if not MONEY.fullmatch(d[k]): raise ValueError(k)
+    if d["Impuesto"] not in ("IGIC","IVA"): raise ValueError("Impuesto")
+    if not re.fullmatch(r"\d{1,2}(\.\d{1,2})?",d["TipoImpositivo"]): raise ValueError("Tipo impositivo")
+    rate=Decimal(d["TipoImpositivo"])
+    if not Decimal(0)<=rate<=Decimal(30): raise ValueError("Tipo impositivo")
+    b,q,i=map(Decimal,(d["Base"],d["CuotaTotal"],d["ImporteTotal"]))
+    if (b*rate/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)!=q or b+q!=i: raise ValueError("Importes incoherentes")
+    if d["Huella"] and not HEX.fullmatch(d["Huella"]): raise ValueError("Huella anterior")
+    if hash_record(d)!=d["HuellaRegistro"]: raise ValueError("Huella incorrecta")
+def result(status,code,message): return envelope("Respuesta",{"EstadoRegistro":status,"CodigoEDU":code,"Descripcion":message})
+def receive(peer,raw):
+    try: empresa=authenticate(peer)
+    except Exception: return 403,result("Incorrecto","EDU-AUTH","Certificado no autorizado o revocado")
+    try:
+        d=parse(raw);validate(d)
+    except (ValueError,ET.ParseError,InvalidOperation,UnicodeError) as e:
+        return 200,result("Incorrecto","EDU-DATOS",str(e))
+    if d["IDEmisorFactura"]!=empresa: return 200,result("Incorrecto","EDU-REP","Certificado de otra empresa")
+    with closing(db()) as c,c:
+        c.execute("BEGIN IMMEDIATE")
+        old=c.execute("SELECT xml FROM registros WHERE empresa=? AND numero=? AND fecha=?",(empresa,d["NumSerieFactura"],d["FechaExpedicionFactura"])).fetchone()
+        if old:
+            if parse(old["xml"])==d: return 200,result("Correcto","EDU-DUP","Registro ya recibido; reintento idempotente")
+            return 200,result("Incorrecto","EDU-CONFLICTO","Identificador ya registrado con otros datos")
+        last=c.execute("SELECT huella FROM registros WHERE empresa=? AND sistema=? ORDER BY id DESC LIMIT 1",(empresa,d["Sistema"])).fetchone()
+        if d["Huella"]!=(last["huella"] if last else ""): return 200,result("Incorrecto","EDU-CADENA","Referencia anterior no coincide")
+        c.execute("INSERT INTO registros(empresa,sistema,numero,fecha,huella,xml,recibido) VALUES (?,?,?,?,?,?,?)",(empresa,d["Sistema"],d["NumSerieFactura"],d["FechaExpedicionFactura"],d["HuellaRegistro"],raw,now().isoformat()))
+    return 200,result("Correcto","EDU-OK","Registro de laboratorio aceptado")
+class Handler(BaseHTTPRequestHandler):
+    def setup(self):
+        super().setup();self.connection.settimeout(10)
+    def send_xml(self,status,raw):
+        self.send_response(status);self.send_header("Content-Type","text/xml; charset=utf-8");self.send_header("Cache-Control","no-store");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+    def do_POST(self):
+        if self.path!="/soap/edu": return self.send_xml(404,result("Incorrecto","EDU-RUTA","Ruta desconocida"))
+        try:
+            n=int(self.headers.get("Content-Length","0"))
+            if not 0<n<=65536: raise ValueError()
+        except ValueError: return self.send_xml(400,result("Incorrecto","EDU-TAM","Tamaño inválido"))
+        status,raw=receive(self.connection.getpeercert(binary_form=True),self.rfile.read(n))
+        self.send_xml(status,raw)
+    def do_GET(self):
+        try: empresa=authenticate(self.connection.getpeercert(binary_form=True))
+        except Exception: return self.send_xml(403,result("Incorrecto","EDU-AUTH","Certificado no autorizado"))
+        if self.path!="/registros": return self.send_xml(404,result("Incorrecto","EDU-RUTA","Ruta desconocida"))
+        import html
+        with closing(db()) as c: rows=c.execute("SELECT numero,fecha,huella,recibido FROM registros WHERE empresa=? ORDER BY id DESC",(empresa,)).fetchall()
+        table="".join("<tr>"+"".join("<td>"+html.escape(str(v))+"</td>" for v in r)+"</tr>" for r in rows)
+        raw=('<!doctype html><html lang="es"><meta charset="utf-8"><title>AEAT360 EDU</title><style>body{font:15px Arial;margin:0;color:#24374a;background:#f4f6f8}header,main{padding:24px}header{background:#173853;color:white}aside{background:#fce8b5;padding:12px;text-align:center;font-weight:bold}table{background:white;border-collapse:collapse;width:100%;table-layout:fixed}td,th{padding:12px;border:1px solid #ccd7e0;overflow-wrap:anywhere}th{background:#e8f0f6}</style><header><h1>AEAT360 EDU</h1>Sede tributaria de simulación</header><aside>SIMULACIÓN EDUCATIVA · SIN VALIDEZ LEGAL</aside><main><p>Inicio / VERI*FACTU / Consulta de registros</p><h2>Registros de '+html.escape(empresa)+'</h2><table><tr><th>Factura</th><th>Fecha</th><th>Huella</th><th>Recepción</th></tr>'+table+'</table></main></html>').encode()
+        self.send_response(200);self.send_header("Content-Type","text/html; charset=utf-8");self.send_header("Cache-Control","no-store");self.send_header("Content-Security-Policy","default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'");self.send_header("Content-Length",str(len(raw)));self.end_headers();self.wfile.write(raw)
+def server(port=8766):
+    init()
+    s=HTTPServer(("127.0.0.1",port),Handler)
+    s.socket=context().wrap_socket(s.socket,server_side=True)
+    return s
+if __name__=="__main__":
+    os.umask(0o077)
+    with server() as s:
+        print("AEAT360 EDU: https://127.0.0.1:8766/soap/edu (TLS mutuo)")
+        s.serve_forever()
