@@ -28,6 +28,7 @@ class Interfaz(unittest.TestCase):
                 show(billing,erp+"/libre/certificado","02-identificacion")
                 self.assertNotEqual(token,billing.locator('input[name="csrf"]').first.input_value())
                 csr=cfg.request_files(client,"clave-interfaz-123")
+                ca.locator("summary").click()
                 ca.locator('select[name="empresa"]').select_option("EMP-EDU-0001")
                 ca.locator('select[name="tipo"]').select_option("representante")
                 ca.locator('input[name="csr"]').set_input_files(str(csr))
