@@ -18,7 +18,9 @@ ET.register_namespace("soap",SOAP)
 ET.register_namespace("edu",NS)
 FIELDS=("IDEmisorFactura","NumSerieFactura","FechaExpedicionFactura","TipoFactura","CuotaTotal","ImporteTotal","Huella","FechaHoraHusoGenRegistro")
 EXTRA=("Sistema","Base","Impuesto","TipoImpositivo","HuellaRegistro")
-MONEY=re.compile(r"\d{1,10}\.\d{2}")
+MONEY=re.compile(r"-?\d{1,10}\.\d{2}")
+RECT=("R1","R2","R3","R4","R5")
+RECT_FIELDS=("FacturaRectificada","FechaRectificada","TipoRectificativa","BaseRectificada","CuotaRectificada")
 HEX=re.compile(r"[A-F0-9]{64}")
 def now(): return datetime.now(timezone.utc)
 def db():
@@ -63,7 +65,7 @@ def authenticate(peer):
     stored=x509.load_pem_x509_certificate(r[2])
     if stored.fingerprint(hashes.SHA256())!=cert.fingerprint(hashes.SHA256()): raise PermissionError("Certificado no registrado")
     return r[0]
-def hash_text(d): return "&".join(k+"="+d[k] for k in FIELDS)
+def hash_text(d): return "&".join(k+"="+d[k] for k in FIELDS+(RECT_FIELDS if d["TipoFactura"] in RECT else ()))
 def hash_record(d): return hashlib.sha256(hash_text(d).encode("utf-8")).hexdigest().upper()
 def envelope(tag,fields):
     root=ET.Element("{"+SOAP+"}Envelope"); body=ET.SubElement(root,"{"+SOAP+"}Body")
@@ -81,7 +83,7 @@ def parse(raw,op="RegistroAlta"):
         k=e.tag.split("}",1)[1]
         if k in d: raise ValueError("Campo repetido")
         d[k]=e.text or ""
-    if op=="RegistroAlta" and set(d)!=set(FIELDS+EXTRA): raise ValueError("Campos incorrectos")
+    if op=="RegistroAlta" and set(d)!=set(FIELDS+EXTRA+(RECT_FIELDS if d.get("TipoFactura") in RECT else ())): raise ValueError("Campos incorrectos")
     return d
 def validate(d):
     if not re.fullmatch(r"EMP-EDU-[A-Z0-9]{4,16}",d["IDEmisorFactura"]): raise ValueError("Emisor")
@@ -90,7 +92,13 @@ def validate(d):
     date.fromisoformat(d["FechaExpedicionFactura"])
     t=datetime.fromisoformat(d["FechaHoraHusoGenRegistro"])
     if t.tzinfo is None: raise ValueError("Fecha sin huso")
-    if d["TipoFactura"] not in ("F1","F2"): raise ValueError("Tipo de factura")
+    if d["TipoFactura"] not in ("F1","F2")+RECT: raise ValueError("Tipo de factura")
+    rect=d["TipoFactura"] in RECT
+    if rect:
+        if d["TipoRectificativa"] not in ("I","S") or not re.fullmatch(r"[A-Z0-9/-]{1,40}",d["FacturaRectificada"]): raise ValueError("Referencia rectificativa")
+        date.fromisoformat(d["FechaRectificada"])
+        for k in ("BaseRectificada","CuotaRectificada"):
+            if not MONEY.fullmatch(d[k]) or Decimal(d[k])<0: raise ValueError(k)
     for k in ("Base","CuotaTotal","ImporteTotal"):
         if not MONEY.fullmatch(d[k]): raise ValueError(k)
     if d["Impuesto"] not in ("IGIC","IVA"): raise ValueError("Impuesto")
@@ -98,7 +106,11 @@ def validate(d):
     rate=Decimal(d["TipoImpositivo"])
     if not Decimal(0)<=rate<=Decimal(30): raise ValueError("Tipo impositivo")
     b,q,i=map(Decimal,(d["Base"],d["CuotaTotal"],d["ImporteTotal"]))
-    if (b*rate/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)!=q or b+q!=i: raise ValueError("Importes incoherentes")
+    if b+q!=i: raise ValueError("Importes incoherentes")
+    if rect and d["TipoRectificativa"]=="I":
+        target=b+Decimal(d["BaseRectificada"]); targetq=q+Decimal(d["CuotaRectificada"])
+        if target<0 or (target*rate/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)!=targetq: raise ValueError("Diferencias incoherentes")
+    elif min(b,q,i)<0 or (b*rate/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)!=q: raise ValueError("Importes incoherentes")
     if d["Huella"] and not HEX.fullmatch(d["Huella"]): raise ValueError("Huella anterior")
     if hash_record(d)!=d["HuellaRegistro"]: raise ValueError("Huella incorrecta")
 def result(status,code,message): return envelope("Respuesta",{"EstadoRegistro":status,"CodigoEDU":code,"Descripcion":message})
@@ -116,6 +128,14 @@ def receive(peer,raw):
         if old:
             if parse(old["xml"])==d: return 200,result("Correcto","EDU-DUP","Registro ya recibido; reintento idempotente")
             return 200,result("Incorrecto","EDU-CONFLICTO","Identificador ya registrado con otros datos")
+        if d["TipoFactura"] in RECT:
+            original=c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=? AND numero=? AND fecha=?",(empresa,d["Sistema"],d["FacturaRectificada"],d["FechaRectificada"])).fetchone()
+            if not original:return 200,result("Incorrecto","EDU-RECT","Factura original no localizada")
+            o=parse(original["xml"])
+            if o["TipoFactura"] not in ("F1","F2") or (o["TipoFactura"]=="F2")!=(d["TipoFactura"]=="R5") or any(d[k]!=o[v] for k,v in (("BaseRectificada","Base"),("CuotaRectificada","CuotaTotal"),("Impuesto","Impuesto"),("TipoImpositivo","TipoImpositivo"))):return 200,result("Incorrecto","EDU-RECT","Rectificación incompatible con el original")
+            for prior in c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=?",(empresa,d["Sistema"])):
+                p=parse(prior["xml"])
+                if p.get("FacturaRectificada")==d["FacturaRectificada"] and p.get("FechaRectificada")==d["FechaRectificada"]:return 200,result("Incorrecto","EDU-RECT","Este supuesto admite una sola rectificación por factura")
         last=c.execute("SELECT huella FROM registros WHERE empresa=? AND sistema=? ORDER BY id DESC LIMIT 1",(empresa,d["Sistema"])).fetchone()
         if d["Huella"]!=(last["huella"] if last else ""): return 200,result("Incorrecto","EDU-CADENA","Referencia anterior no coincide")
         c.execute("INSERT INTO registros(empresa,sistema,numero,fecha,huella,xml,recibido) VALUES (?,?,?,?,?,?,?)",(empresa,d["Sistema"],d["NumSerieFactura"],d["FechaExpedicionFactura"],d["HuellaRegistro"],raw,now().isoformat()))
