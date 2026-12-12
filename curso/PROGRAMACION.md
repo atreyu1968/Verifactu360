@@ -5,19 +5,19 @@
 Denominación del curso autorizado (Plan de Formación Definitivo Calidad 2026, anexo I, página 7): VERI*FACTU Y SISTEMAS INFORMÁTICOS DE FACTURACIÓN: APLICACIÓN PRÁCTICA EN CANARIAS. 50 plazas, 30 horas, presupuesto autorizado 876,00 €, mes de realización enero de 2027.
 Destinatarios: profesorado de FP de Administración y Gestión de Canarias. Duración: 30 horas, seis unidades de cinco horas (120 minutos de sesión guiada y 180 de trabajo autónomo por unidad). Modalidad y calendario según convocatoria aprobada. No se requieren conocimientos de programación. El laboratorio local Administración360 EDU permite experimentar procedimientos sin remitir datos a Hacienda ni usar certificados reales. No es un SIF reglamentariamente conforme.
 
-## Calendario propuesto: dos semanas
-Se mantienen las 12 horas por videoconferencia y 18 de trabajo autónomo de la propuesta original. Seis sesiones de 17:00 a 19:00 (hora de Canarias); fechas concretas pendientes de confirmación administrativa y disponibilidad del ponente.
+## Calendario: dos semanas, fechas pendientes de negociación
+Se mantienen las 12 horas por videoconferencia y 18 de trabajo autónomo de la propuesta original. Seis sesiones de 17:00 a 19:00 (hora de Canarias), horario orientativo. El plan autorizado indica enero de 2027; el coordinador debe negociar las fechas definitivas con la Dirección General.
 
-| Fecha de enero de 2027 | Unidad | Videoconferencia | Trabajo autónomo |
+| Día relativo | Unidad | Videoconferencia | Trabajo autónomo |
 |---|---|---|---|
-| Lunes 11 | UD01 | 17:00–19:00 | 3 h |
-| Miércoles 13 | UD02 | 17:00–19:00 | 3 h |
-| Viernes 15 | UD03 | 17:00–19:00 | 3 h |
-| Lunes 18 | UD04 | 17:00–19:00 | 3 h |
-| Miércoles 20 | UD05 | 17:00–19:00 | 3 h |
-| Viernes 22 | UD06 | 17:00–19:00 | 3 h |
+| Lunes, semana 1 | UD01 | 17:00–19:00 | 3 h |
+| Miércoles, semana 1 | UD02 | 17:00–19:00 | 3 h |
+| Viernes, semana 1 | UD03 | 17:00–19:00 | 3 h |
+| Lunes, semana 2 | UD04 | 17:00–19:00 | 3 h |
+| Miércoles, semana 2 | UD05 | 17:00–19:00 | 3 h |
+| Viernes, semana 2 | UD06 | 17:00–19:00 | 3 h |
 
-Periodo propuesto: 11–24 de enero de 2027. Entregas UD01–03 hasta el 17 de enero; UD04–06 hasta el 24 de enero, con posibilidad de subsanación según convocatoria. No se exige una entrega adicional. Mantener el avance secuencial de las prácticas dependientes. Cada semana comprende 6 horas síncronas y 9 autónomas. Previsión de minuta: 12 × 73 €/h = 876 €, sujeta a PERF 01 y designación. Registrar asistencia a las seis sesiones (PERF 05), evidencias de entrega y requisitos de certificación aplicables. 
+Entregas UD01–03 al final de la primera semana; UD04–06 al final de la segunda, con posibilidad de subsanación según convocatoria. No se exige una entrega adicional. Mantener el avance secuencial de las prácticas dependientes. Cada semana comprende 6 horas síncronas y 9 autónomas. Previsión de minuta: 12 × 73 €/h = 876 €, sujeta a PERF 01 y designación. Registrar asistencia a las seis sesiones (PERF 05), evidencias de entrega y requisitos de certificación aplicables.
 
 ## Marco de referencia
 Fecha de consulta: 12/12/2026. Revisar antes de impartir.
