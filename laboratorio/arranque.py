@@ -33,7 +33,11 @@ class Supervisor:
                 env=os.environ.copy();env.pop("EDU_CA_PASSWORD",None);env["EDU_DATA"]=str(self.data);env["PYTHONUNBUFFERED"]="1"
                 if script=="app.py":env["EDU_CA_PASSWORD"]=password
                 log=open(logdir/(Path(script).stem+".log"),"ab");self.logs.append(log)
-                p=subprocess.Popen([sys.executable,str(BASE/script)],cwd=BASE,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
+                exe=Path(sys.executable)
+                # El lanzador se inicia con pythonw.exe; los servidores necesitan consola
+                # redirigida para conservar su diagnóstico en disco.
+                if exe.name.lower()=="pythonw.exe" and exe.with_name("python.exe").is_file():exe=exe.with_name("python.exe")
+                p=subprocess.Popen([str(exe),str(BASE/script)],cwd=BASE,env=env,stdout=log,stderr=subprocess.STDOUT,creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0))
                 self.processes.append(p)
                 deadline=time.monotonic()+45
                 while time.monotonic()<deadline:
