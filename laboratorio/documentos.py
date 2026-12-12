@@ -1,0 +1,57 @@
+"""PDF didáctico. No contiene QR tributarios oficiales."""
+from io import BytesIO
+from urllib.parse import urlencode
+from reportlab.pdfgen import canvas
+from reportlab.lib.pagesizes import A4
+from reportlab.lib import colors
+from reportlab.graphics.barcode.qr import QrCodeWidget
+from reportlab.graphics.shapes import Drawing
+from reportlab.graphics import renderPDF
+from aeat360 import parse
+
+BASE="http://127.0.0.1:8768/cotejo"
+def cotejo_url(d):
+    return BASE+"?"+urlencode({"nif":d["IDEmisorFactura"],"numserie":d["NumSerieFactura"],"fecha":d["FechaExpedicionFactura"],"importe":d["ImporteTotal"]})
+def invoice_pdf(row,empresa):
+    d=parse(row["xml"])
+    out=BytesIO();c=canvas.Canvas(out,pagesize=A4)
+    w,h=A4
+    c.setTitle("Factura educativa "+row["numero"])
+    c.setAuthor("VeriFactu360 EDU")
+    c.setFillColor(colors.HexColor("#173853"))
+    c.rect(0,h-108,w,108,fill=1,stroke=0)
+    c.setFillColor(colors.white);c.setFont("Helvetica-Bold",22)
+    c.drawString(40,h-42,"FACTURA")
+    c.setFont("Helvetica",11);c.drawString(40,h-65,row["numero"])
+    c.drawString(40,h-83,"VeriFactu360 EDU | Formación Profesional")
+    c.setFillColor(colors.HexColor("#FCE8B5"));c.rect(0,h-140,w,32,fill=1,stroke=0)
+    c.setFillColor(colors.HexColor("#654500"));c.setFont("Helvetica-Bold",10)
+    c.drawCentredString(w/2,h-128,"SIMULACIÓN EDUCATIVA · SIN VALIDEZ FISCAL NI JURÍDICA")
+    def text(x,y,value,size=11,bold=False):
+        c.setFillColor(colors.HexColor("#24374A"));c.setFont("Helvetica-Bold" if bold else "Helvetica",size);c.drawString(x,y,str(value))
+    def fit(x,y,value,width=250):
+        value=str(value);size=11
+        while size>7 and c.stringWidth(value,"Helvetica",size)>width:size-=.5
+        text(x,y,value,size)
+    text(40,h-178,"EMISOR",10,True);fit(40,h-198,empresa);text(40,h-216,row["empresa"],10)
+    text(315,h-178,"DESTINATARIO",10,True);fit(315,h-198,row["cliente"],235)
+    text(315,h-216,"Fecha: "+d["FechaExpedicionFactura"],10)
+    text(40,h-248,"Tipo: "+("Completa" if d["TipoFactura"]=="F1" else "Simplificada"))
+    y=h-293
+    c.setFillColor(colors.HexColor("#E8F0F6"));c.rect(40,y-10,w-80,30,fill=1,stroke=0)
+    for x,label in [(48,"Concepto"),(310,"Unidades"),(385,"Precio EUR"),(480,"Base EUR")]:text(x,y,label,10,True)
+    fit(48,y-35,row["concepto"],250);text(325,y-35,row["cantidad"]);text(385,y-35,row["precio"]);text(480,y-35,d["Base"])
+    for yy,label,value in [(y-84,"Base imponible",d["Base"]),(y-106,d["Impuesto"]+" "+d["TipoImpositivo"]+" %",d["CuotaTotal"]),(y-142,"TOTAL FACTURA",d["ImporteTotal"])]:
+        text(310,yy,label,12,yy==y-142);c.setFont("Helvetica-Bold" if yy==y-142 else "Helvetica",12);c.drawRightString(w-48,yy,value+" EUR")
+    c.setStrokeColor(colors.HexColor("#CCD7E0"));c.line(40,y-165,w-40,y-165)
+    url=cotejo_url(d);qr=QrCodeWidget(url);x1,y1,x2,y2=qr.getBounds();size=120
+    drawing=Drawing(size,size,transform=[size/(x2-x1),0,0,size/(y2-y1),-x1*size/(x2-x1),-y1*size/(y2-y1)])
+    drawing.add(qr);renderPDF.draw(drawing,c,40,130)
+    text(180,229,"QR DE COTEJO EDUCATIVO",12,True)
+    text(180,210,"Comprueba si el receptor recibió el registro.",10)
+    text(180,192,"Solo accesible en el ordenador del laboratorio.",10)
+    text(180,174,"Abrir servicio de cotejo",11,True)
+    c.linkURL(url,(180,169,330,186),relative=0)
+    text(40,102,"Huella SHA-256 del registro:",9,True);text(40,87,d["HuellaRegistro"],9)
+    text(40,49,"Documento ficticio. No acredita una operación real ni una remisión a Hacienda.",9)
+    c.showPage();c.save();return out.getvalue()
