@@ -19,7 +19,7 @@ class Recorrido(unittest.TestCase):
             data=Path(tmp)/"datos";client=Path(tmp)/"cliente";client.mkdir()
             supervisor=arranque.Supervisor(data)
             password="CA-educativa-pruebas-123"
-            auth=requests.Session();billing=requests.Session()
+            auth=requests.Session();billing=auth
             for session in (auth,billing):session.trust_env=False
             self.addCleanup(auth.close);self.addCleanup(billing.close)
             base="http://127.0.0.1:8765";erp="http://127.0.0.1:8767"
@@ -51,6 +51,14 @@ class Recorrido(unittest.TestCase):
                 for url in (base,erp+"/erp",erp+"/libre",erp+"/no-vf","http://127.0.0.1:8768/cotejo"):
                     get(auth,url)
                 save("UD01","arranque.txt","Cuatro procesos activos y páginas HTTP accesibles. Evidencia automatizada; no captura del lanzador.")
+                # Abrir formularios de dos sedes en pestañas de un mismo navegador.
+                cert_page=get(auth,base+"/solicitud")
+                token_cert=re.search(r'name="csrf" value="([^"]+)"',cert_page.text)[1]
+                billing_page=get(billing,erp+"/erp/certificado")
+                token_bill=re.search(r'name="csrf" value="([^"]+)"',billing_page.text)[1]
+                self.assertEqual(re.search(r'name="csrf" value="([^"]+)"',get(auth,base+"/solicitud").text)[1],token_cert)
+                self.assertEqual(re.search(r'name="csrf" value="([^"]+)"',get(billing,erp+"/erp/certificado").text)[1],token_bill)
+                self.assertNotEqual(token_cert,token_bill)
                 # Certificación mediante el flujo web y el configurador local.
                 csr=cfg.request_files(client,"clave-educativa-123").read_bytes()
                 r=post(auth,base+"/solicitud",base+"/solicitud",{"empresa":"EMP-EDU-0001","tipo":"representante"},{"csr":("solicitud.pem",csr)})
