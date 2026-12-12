@@ -6,6 +6,12 @@ from asn1crypto import cms
 import app as lab
 import configurador as cfg
 import firma360 as firma
+import firma_avanzada as av
+from io import BytesIO
+from reportlab.pdfgen import canvas
+from lxml import etree
+from pyhanko.pdf_utils.incremental_writer import IncrementalPdfFileWriter
+from pyhanko.pdf_utils.generic import pdf_name, pdf_string
 
 class Firma(unittest.TestCase):
     def setUp(self):
@@ -57,6 +63,30 @@ class Firma(unittest.TestCase):
         r=firma.verify_document(self.document,sig,self.ca,crl)
         self.assertTrue(r["integridad"]);self.assertEqual(r["estado"],"Revocado");self.assertFalse(r["valida"])
         with self.assertRaises(ValueError):firma.sign_document(self.document,self.p12,self.pw,self.ca,crl)
+    def test_pdf_incrustado(self):
+        buffer=BytesIO();c=canvas.Canvas(buffer,pageCompression=0);c.drawString(40,700,"EDU importe 1070.00");c.save()
+        original=buffer.getvalue()
+        signed=av.sign_pdf(original,self.p12,self.pw,self.ca,self.crl)
+        self.assertNotEqual(original,signed)
+        self.assertTrue(av.verify_pdf(signed,self.ca,self.crl)["valida"])
+        changed=signed.replace(b"1070.00",b"1071.00",1)
+        self.assertNotEqual(changed,signed)
+        self.assertFalse(av.verify_pdf(changed,self.ca,self.crl)["valida"])
+        writer=IncrementalPdfFileWriter(BytesIO(signed));writer.root[pdf_name("/EduCambio")]=pdf_string("Cambio posterior");writer.update_root()
+        out=BytesIO();writer.write(out)
+        self.assertFalse(av.verify_pdf(out.getvalue(),self.ca,self.crl)["valida"])
+        self.assertEqual(self.post("/revocar/"+self.sid,confirmar="on").status_code,302)
+        self.assertFalse(av.verify_pdf(signed,self.ca,self.client.get("/crl.pem").data)["valida"])
+    def test_xml_incrustado(self):
+        signed=av.sign_xml(self.document,self.p12,self.pw,self.ca,self.crl)
+        self.assertTrue(av.verify_xml(signed,self.ca,self.crl)["valida"])
+        changed=signed.replace(b"1070.00",b"1071.00",1)
+        with self.assertRaises(Exception):av.verify_xml(changed,self.ca,self.crl)
+        root=etree.fromstring(signed);root.insert(0,etree.Element("nuevo"))
+        with self.assertRaises(Exception):av.verify_xml(etree.tostring(root),self.ca,self.crl)
+        with self.assertRaises(ValueError):av.sign_xml(b'<!DOCTYPE x [<!ENTITY a "EDU">]><x>&a;</x>',self.p12,self.pw,self.ca,self.crl)
+        self.assertEqual(self.post("/revocar/"+self.sid).status_code,302)
+        self.assertFalse(av.verify_xml(signed,self.ca,self.client.get("/crl.pem").data)["valida"])
     @unittest.skipUnless(shutil.which("openssl"),"OpenSSL CLI no instalado")
     def test_openssl(self):
         sig=self.sign()
