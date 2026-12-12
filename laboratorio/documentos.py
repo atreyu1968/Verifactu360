@@ -36,7 +36,13 @@ def invoice_pdf(row,empresa):
     text(40,h-178,"EMISOR",10,True);fit(40,h-198,empresa);text(40,h-216,row["empresa"],10)
     text(315,h-178,"DESTINATARIO",10,True);fit(315,h-198,row["cliente"],235)
     text(315,h-216,"Fecha: "+d["FechaExpedicionFactura"],10)
-    text(40,h-248,"Tipo: "+("Completa" if d["TipoFactura"]=="F1" else "Simplificada"))
+    text(40,h-244,"Tipo: "+("Completa" if d["TipoFactura"]=="F1" else "Simplificada" if d["TipoFactura"]=="F2" else "Rectificativa "+d["TipoFactura"]+" / "+d["TipoRectificativa"]))
+    if d.get("TipoRectificativa"):
+        text(40,h-260,"Original: "+d["FacturaRectificada"]+" | Base: "+d["BaseRectificada"]+" | Cuota: "+d["CuotaRectificada"],9)
+        if d["TipoRectificativa"]=="S":
+            from decimal import Decimal
+            delta=Decimal(d["ImporteTotal"])-Decimal(d["BaseRectificada"])-Decimal(d["CuotaRectificada"])
+            text(40,h-272,"Efecto neto de la sustitución: "+str(delta)+" EUR",9)
     y=h-293
     c.setFillColor(colors.HexColor("#E8F0F6"));c.rect(40,y-10,w-80,30,fill=1,stroke=0)
     for x,label in [(48,"Concepto"),(310,"Unidades"),(385,"Precio EUR"),(480,"Base EUR")]:text(x,y,label,10,True)
