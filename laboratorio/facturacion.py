@@ -2,7 +2,7 @@
 import os, secrets, hmac, sqlite3, threading, re, time
 from pathlib import Path
 from contextlib import closing, contextmanager
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 from datetime import datetime, timezone
 from flask import Flask, request, session, abort, redirect, flash, render_template_string, Response
 from cryptography.hazmat.primitives.serialization import pkcs12, Encoding
@@ -63,7 +63,8 @@ def emit(m,client,product,qty,price,rate,kind):
         with tx() as c:
             c.execute("BEGIN IMMEDIATE")
             last=c.execute("SELECT huella,numero FROM facturas WHERE empresa=? AND modo=? ORDER BY id DESC LIMIT 1",(empresa,m)).fetchone()
-            number=int(last["numero"].split("-")[-1])+1 if last else 1
+            ordinary=c.execute("SELECT numero FROM facturas WHERE empresa=? AND modo=? AND numero LIKE ? ORDER BY id DESC LIMIT 1",(empresa,m,prefix+"-EDU-%")).fetchone()
+            number=int(ordinary["numero"].split("-")[-1])+1 if ordinary else 1
             numero=f"{prefix}-EDU-{number:06d}"
             base=str(Decimal(price)*int(qty))
             xml=envio.prepare(empresa,numero,system,base,rate,tax,last["huella"] if last else "")
@@ -72,6 +73,32 @@ def emit(m,client,product,qty,price,rate,kind):
             cur=c.execute("INSERT INTO facturas(empresa,modo,numero,cliente,concepto,cantidad,precio,xml,huella,estado,creado) VALUES (?,?,?,?,?,?,?,?,?,'Pendiente',?)",(empresa,m,numero,CLIENTS.get(client,client),CATALOG[product],int(qty),price,xml,d["HuellaRegistro"],now()))
             fid=cur.lastrowid;event(c,"EXPEDICION",fid,numero)
         return fid
+def rectify(m,fid,kind,method,newbase):
+    if m not in MODES or kind not in aeat.RECT or method not in ("I","S") or not re.fullmatch(r"[0-9]{1,10}(\.[0-9]{1,2})?",newbase):raise ValueError("Datos de rectificación")
+    with LOCK:
+        if not credential:raise ValueError("Importe certificado")
+        raw,pw,empresa,_=credential
+        _,cert,_=pkcs12.load_key_and_certificates(raw,pw)
+        aeat.authenticate(cert.public_bytes(Encoding.DER))
+        _,system,prefix=MODES[m]
+        with tx() as c:
+            c.execute("BEGIN IMMEDIATE")
+            o=c.execute("SELECT * FROM facturas WHERE id=? AND empresa=? AND modo=? AND estado='Aceptada'",(fid,empresa,m)).fetchone()
+            if not o:raise ValueError("Original no aceptado")
+            orig=aeat.parse(o["xml"])
+            if orig["TipoFactura"] not in ("F1","F2") or (orig["TipoFactura"]=="F2")!=(kind=="R5"):raise ValueError("Tipo incompatible")
+            for r in c.execute("SELECT xml FROM facturas WHERE empresa=? AND modo=?",(empresa,m)):
+                if aeat.parse(r["xml"]).get("FacturaRectificada")==o["numero"]:raise ValueError("Original ya rectificado en este supuesto")
+            last=c.execute("SELECT huella FROM facturas WHERE empresa=? AND modo=? ORDER BY id DESC LIMIT 1",(empresa,m)).fetchone()
+            seq=c.execute("SELECT numero FROM facturas WHERE empresa=? AND modo=? AND numero LIKE ? ORDER BY id DESC LIMIT 1",(empresa,m,prefix+"-R-EDU-%")).fetchone()
+            numero=f"{prefix}-R-EDU-{(int(seq['numero'].split('-')[-1])+1 if seq else 1):06d}"
+            b=Decimal(newbase).quantize(Decimal(".01"));q=(b*Decimal(orig["TipoImpositivo"])/100).quantize(Decimal(".01"),rounding=ROUND_HALF_UP)
+            if method=="I":b-=Decimal(orig["Base"]);q-=Decimal(orig["CuotaTotal"])
+            d=dict(orig);d.update(NumSerieFactura=numero,FechaExpedicionFactura=datetime.now().date().isoformat(),FechaHoraHusoGenRegistro=datetime.now().astimezone().isoformat(timespec="seconds"),TipoFactura=kind,Huella=last["huella"],Base=str(b),CuotaTotal=str(q),ImporteTotal=str(b+q),FacturaRectificada=o["numero"],FechaRectificada=orig["FechaExpedicionFactura"],TipoRectificativa=method,BaseRectificada=orig["Base"],CuotaRectificada=orig["CuotaTotal"])
+            d["HuellaRegistro"]=aeat.hash_record(d);aeat.validate(d)
+            xml=aeat.envelope("RegistroAlta",d)
+            cur=c.execute("INSERT INTO facturas(empresa,modo,numero,cliente,concepto,cantidad,precio,xml,huella,estado,creado) VALUES (?,?,?,?,?,?,?,?,?,'Pendiente',?)",(empresa,m,numero,o["cliente"],"Rectificación de "+o["numero"],1,str(b),xml,d["HuellaRegistro"],now()))
+            event(c,"RECTIFICACION",cur.lastrowid,numero);return cur.lastrowid
 def process():
     # One operator; serial dispatch per chain. A rejected predecessor blocks later records.
     with LOCK:
@@ -124,7 +151,8 @@ PAGE="""<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewpor
 {% elif page=='inicio' %}<div class="stats">{% for k,v in counts.items() %}<div class="stat">{{k}}<strong>{{v}}</strong></div>{% endfor %}</div><h3>Gestiones disponibles</h3>{% for label,route in links %}<p><a href="/{{m}}/{{route}}">{{label}}</a></p>{% endfor %}
 {% elif page=='nueva' %}<p>Emisor: {{nombre}} · {{tax}} · Serie {{prefix}}-EDU</p><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><div class="grid"><label>Tipo de factura<select name="kind"><option value="F1">Completa</option>{% if m=='erp' %}<option value="F2">Simplificada</option>{% endif %}</select></label><label>Cliente<select name="client">{% for k,v in clients.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label><label>Concepto<select name="product">{% for k,v in catalog.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label><label>Unidades<input name="qty" type="number" min="1" max="9999" value="1" required></label><label>Precio unitario (€)<input name="price" type="number" min="0" max="999999" step=".01" value="1000.00" required></label><label>{{tax}} (%)<select name="rate">{% for v in rates %}<option {{'selected' if v==default_rate else ''}}>{{v}}</option>{% endfor %}</select></label></div><p>Al expedir se asigna número y se genera el registro encadenado. No se puede editar después.</p><button>Expedir factura educativa</button></form>
 {% elif page=='facturas' or page=='envios' %}{% if page=='envios' %}<form method="post" action="/{{m}}/conexion"><input type="hidden" name="csrf" value="{{session.csrf}}"><button>{{'Restablecer conexión' if offline else 'Simular desconexión'}}</button></form><form method="post" action="/{{m}}/procesar"><input type="hidden" name="csrf" value="{{session.csrf}}"><button>Procesar cola ahora</button></form><p>La cola se procesa automáticamente cada diez segundos mientras el programa está abierto. Los rechazos bloquean los registros posteriores de la misma cadena.</p>{% endif %}<table><tr><th>Factura</th><th>Cliente</th><th>Estado</th><th>Intentos</th><th>Detalle</th></tr>{% for r in rows %}<tr><td><a href="/{{m}}/detalle/{{r.id}}">{{r.numero}}</a></td><td>{{r.cliente}}</td><td>{{r.estado}}</td><td>{{r.intentos}}</td><td>{{r.detalle}}</td></tr>{% endfor %}</table>
-{% elif page=='detalle' %}<h3>Factura {{row.numero}}</h3><p>{{nombre}} · {{row.empresa}}</p><p>Destinatario: {{row.cliente}}</p><p>Fecha: {{d.FechaExpedicionFactura}}</p><table><tr><th>Concepto</th><th>Unidades</th><th>Precio</th></tr><tr><td>{{row.concepto}}</td><td>{{row.cantidad}}</td><td>{{row.precio}} €</td></tr></table><p>Base: {{d.Base}} € · {{d.Impuesto}} {{d.TipoImpositivo}} %: {{d.CuotaTotal}} €</p><h3>Total: {{d.ImporteTotal}} €</h3><p>Estado: {{row.estado}}</p><div class="no-print"><a href="/{{m}}/pdf/{{row.id}}">Descargar factura PDF y QR</a> · <a href="{{cotejo_link}}">Cotejar en AEAT360 EDU</a> · <a href="/{{m}}/xml/{{row.id}}">Descargar registro XML</a>{% if row.respuesta %} · <a href="/{{m}}/respuesta/{{row.id}}">Descargar respuesta</a>{% endif %}<h3>Huella anterior</h3><pre>{{d.Huella or 'Primer registro'}}</pre><h3>Huella propia</h3><pre>{{row.huella}}</pre><h3>Cadena de cálculo</h3><pre>{{hash_text}}</pre><h3>Registro remitido</h3><pre>{{xml}}</pre><h3>Respuesta del receptor</h3><pre>{{response}}</pre></div>
+{% elif page=='rectificar' %}<div class="info">Original: {{row.numero}} · Base {{d.Base}} EUR · Cuota {{d.CuotaTotal}} EUR. Este ejercicio mantiene el tipo impositivo y admite una rectificación por factura original aceptada.</div><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Tipo de rectificativa<select name="kind">{% if d.TipoFactura=='F2' %}<option>R5</option>{% else %}{% for k in ['R1','R2','R3','R4'] %}<option>{{k}}</option>{% endfor %}{% endif %}</select></label><label>Modalidad<select name="method"><option value="I">Por diferencias (I)</option><option value="S">Por sustitución (S)</option></select></label><label>Nueva base correcta (€)<input name="newbase" type="number" step=".01" min="0" max="9999999999" value="{{d.Base}}" required></label><button>Expedir rectificativa educativa</button></form>
+{% elif page=='detalle' %}<h3>Factura {{row.numero}}</h3>{% if d.TipoRectificativa %}<div class="info">Rectificativa {{d.TipoFactura}} / {{d.TipoRectificativa}} · Original {{d.FacturaRectificada}} ({{d.FechaRectificada}}) · Base original {{d.BaseRectificada}} € · Cuota original {{d.CuotaRectificada}} €</div>{% endif %}<p>{{nombre}} · {{row.empresa}}</p><p>Destinatario: {{row.cliente}}</p><p>Fecha: {{d.FechaExpedicionFactura}}</p><table><tr><th>Concepto</th><th>Unidades</th><th>Precio</th></tr><tr><td>{{row.concepto}}</td><td>{{row.cantidad}}</td><td>{{row.precio}} €</td></tr></table><p>Base: {{d.Base}} € · {{d.Impuesto}} {{d.TipoImpositivo}} %: {{d.CuotaTotal}} €</p><h3>Total: {{d.ImporteTotal}} €</h3><p>Estado: {{row.estado}}</p><div class="no-print">{% if row.estado=="Aceptada" and d.TipoFactura in ["F1","F2"] %}<p><a href="/{{m}}/rectificar/{{row.id}}">Emitir rectificativa</a></p>{% endif %}<a href="/{{m}}/pdf/{{row.id}}">Descargar factura PDF y QR</a> · <a href="{{cotejo_link}}">Cotejar en AEAT360 EDU</a> · <a href="/{{m}}/xml/{{row.id}}">Descargar registro XML</a>{% if row.respuesta %} · <a href="/{{m}}/respuesta/{{row.id}}">Descargar respuesta</a>{% endif %}<h3>Huella anterior</h3><pre>{{d.Huella or 'Primer registro'}}</pre><h3>Huella propia</h3><pre>{{row.huella}}</pre><h3>Cadena de cálculo</h3><pre>{{hash_text}}</pre><h3>Registro remitido</h3><pre>{{xml}}</pre><h3>Respuesta del receptor</h3><pre>{{response}}</pre></div>
 {% elif page=='auditoria' %}<table><tr><th>Registro</th><th>Integridad local</th></tr>{% for n,ok in checks %}<tr><td>{{n}}</td><td>{{'Correcta' if ok else 'Alteración detectada'}}</td></tr>{% endfor %}</table><p>Comprobación de las huellas y enlaces locales; no es una auditoría reglamentaria.</p>
 {% elif page=='clientes' %}<table><tr><th>Identificador</th><th>Cliente ficticio</th></tr>{% for k,v in clients.items() %}<tr><td>{{k}}</td><td>{{v}}</td></tr>{% endfor %}</table>{% endif %}</article></main><footer>Administración360 EDU · Piloto local de un operador</footer></body></html>"""
 def view(m,page,heading,**kw):
@@ -187,6 +215,15 @@ def auditoria(m):
 def detalle(m,fid):
     r=getrow(m,fid);d=aeat.parse(r["xml"])
     return view(m,"detalle","Detalle de factura",row=r,d=d,cotejo_link=documentos.cotejo_url(d),hash_text=aeat.hash_text(d),xml=r["xml"].decode(),response=r["respuesta"].decode() if r["respuesta"] else "Pendiente")
+@app.route("/<m>/rectificar/<int:fid>",methods=["GET","POST"])
+def rectificar(m,fid):
+    r=getrow(m,fid);d=aeat.parse(r["xml"])
+    if r["estado"]!="Aceptada" or d["TipoFactura"] not in ("F1","F2"):abort(409)
+    if request.method=="POST":
+        try:rid=rectify(m,fid,request.form.get("kind",""),request.form.get("method",""),request.form.get("newbase",""))
+        except (ValueError,PermissionError):flash("Revise los datos. Solo se permite una rectificación por original.");return redirect(f"/{m}/rectificar/{fid}")
+        return redirect(f"/{m}/detalle/{rid}")
+    return view(m,"rectificar","Expedir factura rectificativa",row=r,d=d)
 @app.get("/<m>/pdf/<int:fid>")
 def pdf(m,fid):
     r=getrow(m,fid)
