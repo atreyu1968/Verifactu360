@@ -21,16 +21,21 @@ def lookup(nif,numserie,fecha,importe):
     try:
         with closing(sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=3)) as c:
             r=c.execute("SELECT xml FROM registros WHERE empresa=? AND numero=? AND fecha=?",(nif,numserie,fecha)).fetchone()
+            ops=c.execute("SELECT xml FROM registros WHERE empresa=? AND numero LIKE 'OP-EDU-%' AND fecha=?",(nif,fecha)).fetchall()
         if not r:return "missing"
         d=parse(r[0]);validate(d)
-        return "found" if d["IDEmisorFactura"]==nif and d["NumSerieFactura"]==numserie and d["FechaExpedicionFactura"]==fecha and d["ImporteTotal"]==importe else "missing"
+        if "IDOperacion" in d or not (d["IDEmisorFactura"]==nif and d["NumSerieFactura"]==numserie and d["FechaExpedicionFactura"]==fecha and d["ImporteTotal"]==importe):return "missing"
+        for row in ops:
+            p=parse(row[0]);validate(p)
+            if p.get("TipoOperacion")=="Anulacion" and p["NumSerieFactura"]==numserie and p["Sistema"]==d["Sistema"]:return "annulled"
+        return "found"
     except Exception:return "unavailable"
 @app.get("/")
 @app.get("/cotejo")
 def cotejo():
     vals={k:request.args.get(k,"")[:80] for k in ("nif","numserie","fecha","importe")}
     state=lookup(**vals) if request.args else ""
-    results={"found":("Factura localizada","Existe un registro aceptado con estos datos en AEAT360 EDU."),"missing":("Registro no localizado","No consta un registro aceptado que coincida. Puede estar pendiente, rechazado o contener datos de consulta incorrectos."),"invalid":("Datos de consulta incorrectos","Revise el identificador educativo, número, fecha e importe."),"unavailable":("Servicio no disponible","No se puede consultar el receptor educativo en este momento."),"":("","")}
+    results={"annulled":("Registro anulado","El alta original existe y consta una anulación aceptada en el laboratorio."),"found":("Factura localizada","Existe un registro aceptado con estos datos en AEAT360 EDU."),"missing":("Registro no localizado","No consta un registro aceptado que coincida. Puede estar pendiente, rechazado o contener datos de consulta incorrectos."),"invalid":("Datos de consulta incorrectos","Revise el identificador educativo, número, fecha e importe."),"unavailable":("Servicio no disponible","No se puede consultar el receptor educativo en este momento."),"":("","")}
     title,message=results[state]
     return render_template_string(PAGE,state=state,title=title,message=message,**vals)
 @app.after_request
