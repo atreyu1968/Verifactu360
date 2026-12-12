@@ -36,7 +36,8 @@ if not exist "runtime\pythonw.exe" (
 )
 if /i "%~1"=="--comprobar" (
   runtime\python.exe diagnostico360.py
-  exit /b %errorlevel%
+  if errorlevel 1 exit /b 1
+  exit /b 0
 )
 start "" "%~dp0runtime\pythonw.exe" "%~dp0Inicio360.py"
 ''',encoding="ascii")
