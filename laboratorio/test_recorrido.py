@@ -60,7 +60,9 @@ class Recorrido(unittest.TestCase):
                 self.assertEqual(re.search(r'name="csrf" value="([^"]+)"',get(billing,erp+"/erp/certificado").text)[1],token_bill)
                 self.assertNotEqual(token_cert,token_bill)
                 # Certificación mediante el flujo web y el configurador local.
-                opener,settings=cfg.prepare_request()
+                previous_data=cfg.DATA;cfg.DATA=data
+                try:opener,settings=cfg.prepare_request()
+                finally:cfg.DATA=previous_data
                 sid=cfg.submit_request(opener,settings,client,"clave-educativa-123","EMP-EDU-0001","representante")
                 self.assertEqual((client/"expediente.txt").read_text().strip(),sid)
                 self.assertIn(b"ENCRYPTED PRIVATE KEY",(client/"clave-edu.pem").read_bytes())
