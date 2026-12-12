@@ -10,7 +10,7 @@ permissions:
 jobs:
   portable:
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,3 +48,49 @@ jobs:
           retention-days: 90
           if-no-files-found: error
           compression-level: 6
+      - name: Compilar instalador EXE
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $package = "$env:RUNNER_TEMP\Laboratorio EDU prueba"
+          $out = "$env:RUNNER_TEMP\setup-edu"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          & $iscc "/DPackageDir=$package" "/DOutputDir=$out" "$env:GITHUB_WORKSPACE\laboratorio\Administracion360.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Probar instalación, actualización y desinstalación
+        shell: pwsh
+        run: |
+          $setup = "$env:RUNNER_TEMP\setup-edu\Administracion360_EDU_Setup_x64.exe"
+          $dest = "$env:RUNNER_TEMP\Instalacion EDU prueba"
+          $data = "$env:LOCALAPPDATA\Administracion360 EDU\datos-edu"
+          $arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /DIR=`"$dest`" /TASKS=desktopicon"
+          function Install-EDU {
+            $p = Start-Process -FilePath $setup -ArgumentList $arguments -Wait -PassThru
+            if ($p.ExitCode -ne 0) { throw "Instalacion: $($p.ExitCode)" }
+          }
+          Install-EDU
+          if (!(Test-Path "$dest\instalado.flag")) { throw "Falta modo instalado" }
+          Push-Location $dest
+          & .\Iniciar360.bat --comprobar
+          if ($LASTEXITCODE -ne 0) { throw "Diagnostico instalado" }
+          Pop-Location
+          if (!(Test-Path $data)) { throw "Datos no separados" }
+          Set-Content "$data\prueba-conservacion.txt" "EDU"
+          Install-EDU
+          if ((Get-Content "$data\prueba-conservacion.txt") -ne "EDU") { throw "Actualizacion no conserva datos" }
+          $p = Start-Process -FilePath "$dest\unins000.exe" -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Desinstalacion: $($p.ExitCode)" }
+          if ((Get-Content "$data\prueba-conservacion.txt") -ne "EDU") { throw "Desinstalacion no conserva datos" }
+          Get-FileHash $setup -Algorithm SHA256 | Format-List | Out-File "$env:RUNNER_TEMP\setup-edu\SHA256.txt"
+      - name: Publicar instalador comprobado
+        uses: actions/upload-artifact@v4
+        with:
+          name: Administracion360-EDU-Instalador-x64
+          path: ${{ runner.temp }}/setup-edu/
+          retention-days: 90
+          if-no-files-found: error
+          compression-level: 0
