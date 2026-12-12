@@ -20,7 +20,7 @@ CATALOG={"S01":"Servicios administrativos","S02":"Material de oficina","S03":"Ge
 CLIENTS={"CLI-EDU-01":"Comercial Insular EDU","CLI-EDU-02":"Distribuciones Atlántico EDU"}
 RATES={"IGIC":("0","3","7","9.5","15","20"),"IVA":("0","4","10","21")}
 app=Flask(__name__)
-app.config.update(SECRET_KEY=secrets.token_hex(32),MAX_CONTENT_LENGTH=9*1024*1024,SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Strict",TRUSTED_HOSTS=["127.0.0.1","localhost"])
+app.config.update(SESSION_COOKIE_NAME="facturacion360_session",SECRET_KEY=secrets.token_hex(32),MAX_CONTENT_LENGTH=9*1024*1024,SESSION_COOKIE_HTTPONLY=True,SESSION_COOKIE_SAMESITE="Strict",TRUSTED_HOSTS=["127.0.0.1","localhost"])
 LOCK=threading.RLock()
 credential=None
 offline=False
@@ -174,7 +174,7 @@ def audit(empresa,m):
 @app.before_request
 def csrf():
     if "csrf" not in session:session["csrf"]=secrets.token_urlsafe(32)
-    if request.method=="POST" and not hmac.compare_digest(session["csrf"],request.form.get("csrf","")):abort(403)
+    if request.method=="POST" and not hmac.compare_digest(session["csrf"],request.form.get("csrf","")):abort(403,"La sesión del formulario ha caducado. Vuelva a abrir el formulario desde el menú y repita la operación; no se ha guardado.")
 @app.after_request
 def security(r):
     r.headers["Cache-Control"]="no-store";r.headers["X-Content-Type-Options"]="nosniff"
