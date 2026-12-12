@@ -11,6 +11,7 @@ import envio
 import documentos
 import gestion, calculos, sys
 import incidencias
+import noverifactu
 
 DATA=Path(os.environ.get("EDU_DATA","./datos-edu")).resolve()
 MODES={"libre":("Facturación gratuita EDU","LIBRE-EDU-1","G"),"erp":("VeriFactu360 EDU","ERP-EDU-1","V")}
@@ -30,6 +31,7 @@ def tx():
     with closing(db()) as c,c:yield c
 def init():
     incidencias.init(DATA)
+    noverifactu.init(DATA)
     if not (DATA/"laboratorio.sqlite").exists():raise RuntimeError("Inicialice Certifica360 primero.")
     with tx() as c:
         c.executescript("""
@@ -179,7 +181,7 @@ def security(r):
     return r
 PAGE="""<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{{title}}</title><style>
 *{box-sizing:border-box}body{margin:0;font:15px/1.5 Arial,sans-serif;background:#f4f6f8;color:#24374a}header{background:{{color}};color:white;padding:18px 4%}header h1{margin:0;font-size:25px}nav{background:white;padding:12px 4%;border-bottom:1px solid #ccd7e0}a{color:{{color}}}nav a{margin-right:18px}.warn{background:#fce8b5;padding:8px;text-align:center;font-weight:bold}main{max-width:1250px;margin:auto;padding:20px;display:grid;grid-template-columns:215px 1fr;gap:20px}aside,article{background:white;border:1px solid #ccd7e0;padding:18px;min-width:0}aside{align-self:start}aside a{display:block;padding:9px 0;border-bottom:1px solid #ddd}h2,h3{color:{{color}}}h2{margin-top:0}.info{background:#edf5fa;padding:12px;border-left:4px solid {{color}};margin:12px 0}.grid{display:grid;grid-template-columns:1fr 1fr;gap:14px}label{display:block;font-weight:bold;margin:8px 0}input,select{width:100%;display:block;padding:9px;border:1px solid #9aafbf;font:inherit}button{background:{{color}};color:white;padding:10px 15px;border:0;border-radius:4px;cursor:pointer;font:inherit;margin:8px 0}.stats{display:flex;gap:14px;flex-wrap:wrap}.stat{padding:15px;background:#eef3f6;flex:1}.stat strong{font-size:23px;display:block}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:9px;border-bottom:1px solid #dce5ec;overflow-wrap:anywhere}th{background:#e8f0f6}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef3f6;padding:12px;font-size:12px}footer{padding:18px;text-align:center}@media(max-width:780px){main,.grid{grid-template-columns:1fr}table{font-size:12px}}@media print{nav,aside,button,.no-print,footer{display:none}main{display:block}article{border:0}}
-</style><body><header><h1>{{title}}</h1>{{subtitle}}</header><div class="warn">SIMULACIÓN EDUCATIVA · SIN VALIDEZ FISCAL · NO INTRODUZCA DATOS REALES</div><nav><a href="/libre">Facturación gratuita EDU</a><a href="/erp">VeriFactu360 empresarial</a><a href="/erp/certificado">Certificado</a></nav><main><aside><b>Gestiones</b>{% for label,route in links %}<a href="/{{m}}/{{route}}">{{label}}</a>{% endfor %}<div class="info">{{empresa or 'Sin certificado'}}<br>{{'Conexión interrumpida' if offline else 'Conexión habilitada'}}</div></aside><article><small>Inicio / {{heading}}</small><h2>{{heading}}</h2>{% for msg in get_flashed_messages() %}<div class="info">{{msg}}</div>{% endfor %}
+</style><body><header><h1>{{title}}</h1>{{subtitle}}</header><div class="warn">SIMULACIÓN EDUCATIVA · SIN VALIDEZ FISCAL · NO INTRODUZCA DATOS REALES</div><nav><a href="/libre">Facturación gratuita EDU</a><a href="/erp">VeriFactu360 empresarial</a><a href="/erp/certificado">Certificado</a><a href="/no-vf">NO VERI*FACTU EDU</a></nav><main><aside><b>Gestiones</b>{% for label,route in links %}<a href="/{{m}}/{{route}}">{{label}}</a>{% endfor %}<div class="info">{{empresa or 'Sin certificado'}}<br>{{'Conexión interrumpida' if offline else 'Conexión habilitada'}}</div></aside><article><small>Inicio / {{heading}}</small><h2>{{heading}}</h2>{% for msg in get_flashed_messages() %}<div class="info">{{msg}}</div>{% endfor %}
 {% if page=='certificado' %}<p>Importe solo el PKCS#12 emitido por Certifica360 EDU. Se conserva en memoria durante esta ejecución, no en la base de datos.</p><form method="post" enctype="multipart/form-data"><input type="hidden" name="csrf" value="{{session.csrf}}"><label>Archivo P12/PFX<input type="file" name="p12" accept=".p12,.pfx" required></label><label>Contraseña educativa<input type="password" name="password" required autocomplete="off"></label><button>Importar y verificar</button></form><form method="post" action="/{{m}}/olvidar"><input type="hidden" name="csrf" value="{{session.csrf}}"><button>Retirar certificado de memoria</button></form>
 {% elif not empresa %}<div class="info">Importe primero un certificado educativo.</div><a href="/{{m}}/certificado">Configurar certificado</a>
 {% elif page=='inicio' %}<div class="stats">{% for k,v in counts.items() %}<div class="stat">{{k}}<strong>{{v}}</strong></div>{% endfor %}</div><h3>Gestiones disponibles</h3>{% for label,route in links %}<p><a href="/{{m}}/{{route}}">{{label}}</a></p>{% endfor %}
@@ -317,6 +319,7 @@ def download(m,fid):
     if raw is None:abort(404)
     return Response(raw,mimetype="application/xml",headers={"Content-Disposition":"attachment; filename="+r["numero"]+("-respuesta" if is_response else "")+".xml"})
 gestion.register(sys.modules[__name__])
+noverifactu.register(sys.modules[__name__])
 if __name__=="__main__":
     os.umask(0o077);init();stop=threading.Event()
     threading.Thread(target=worker,args=(stop,),daemon=True).start()
