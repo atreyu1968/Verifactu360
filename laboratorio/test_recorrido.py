@@ -60,9 +60,14 @@ class Recorrido(unittest.TestCase):
                 self.assertEqual(re.search(r'name="csrf" value="([^"]+)"',get(billing,erp+"/erp/certificado").text)[1],token_bill)
                 self.assertNotEqual(token_cert,token_bill)
                 # Certificación mediante el flujo web y el configurador local.
-                csr=cfg.request_files(client,"clave-educativa-123").read_bytes()
-                r=post(auth,base+"/solicitud",base+"/solicitud",{"empresa":"EMP-EDU-0001","tipo":"representante"},{"csr":("solicitud.pem",csr)})
-                sid=re.search(r"SOL-EDU-[A-F0-9]{12}",r.text)[0]
+                opener,settings=cfg.prepare_request()
+                sid=cfg.submit_request(opener,settings,client,"clave-educativa-123","EMP-EDU-0001","representante")
+                self.assertEqual((client/"expediente.txt").read_text().strip(),sid)
+                self.assertIn(b"ENCRYPTED PRIVATE KEY",(client/"clave-edu.pem").read_bytes())
+                with closing(sqlite3.connect(data/"laboratorio.sqlite")) as c:
+                    public_request=c.execute("SELECT csr FROM solicitudes WHERE id=?",(sid,)).fetchone()[0]
+                    self.assertIn(b"CERTIFICATE REQUEST",public_request)
+                    self.assertNotIn(b"PRIVATE KEY",public_request)
                 post(auth,base+"/acreditar/"+sid,base+"/acreditacion",{"confirmar":"on"})
                 post(auth,base+"/emitir/"+sid,base+"/certificados")
                 ca=cfg.local_get("/ca.pem");crl=cfg.local_get("/crl.pem")
