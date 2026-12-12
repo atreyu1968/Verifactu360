@@ -2,7 +2,11 @@
 
 Autoridad privada exclusivamente educativa. No afiliada a FNMT. No instalar su CA en el almacén global de confianza. No utilizar identidades, claves o certificados reales. No publicar el servidor en Internet.
 
-## Instalación Windows (PowerShell)
+## Acceso recomendado para el curso (Windows)
+Descargar el ZIP de la rama main y extraerlo en una carpeta local del usuario. Instalar previamente Python 3.12 para Windows (con Tkinter y el lanzador py). En la carpeta laboratorio, abrir Instalar360.bat mediante doble clic; requiere Internet para descargar dependencias Python. Después abrir Iniciar360.bat, pulsar Iniciar laboratorio e introducir la contraseña de CA educativa. El portal permite acceder a los cuatro servicios, Configurador360 y Firma360. Al terminar, pulsar Detener laboratorio y cerrar las aplicaciones de escritorio. No iniciar dos instancias a la vez. Si falla el arranque, consultar datos-edu/logs. Los puertos 8765 a 8768 deben estar libres. Los datos se conservan; hacer copias con todos los servicios detenidos y conservar la contraseña por separado. El lanzador no instala Python ni es un instalador EXE. Está pendiente su prueba visual en Windows limpio.
+Consultar [ALCANCE_CURSO.md](ALCANCE_CURSO.md) para el alcance congelado.
+
+## Instalación alternativa Windows (PowerShell)
 
 Requiere Python 3.11 o superior, Git y OpenSSL para los ejercicios de cliente (alternativamente puede utilizarse la herramienta cliente.py).
 
