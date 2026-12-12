@@ -63,4 +63,22 @@ def launch():
     root.after(1500,monitor)
     root.protocol("WM_DELETE_WINDOW",close);root.mainloop()
 if __name__=="__main__":
-    os.umask(0o077);launch()
+    os.umask(0o077)
+    if os.name=="nt":
+        import ctypes
+        from ctypes import wintypes
+        k=ctypes.WinDLL("kernel32",use_last_error=True)
+        k.CreateMutexW.argtypes=[ctypes.c_void_p,wintypes.BOOL,wintypes.LPCWSTR]
+        k.CreateMutexW.restype=wintypes.HANDLE
+        k.CloseHandle.argtypes=[wintypes.HANDLE]
+        handle=k.CreateMutexW(None,False,r"Local\Administracion360EDU_Launcher")
+        if not handle:
+            messagebox.showerror("Administración360 EDU","No se pudo iniciar el control de instancia.")
+            sys.exit(1)
+        if ctypes.get_last_error()==183:
+            k.CloseHandle(handle)
+            messagebox.showinfo("Administración360 EDU","El lanzador ya está abierto.")
+            sys.exit(0)
+        try:launch()
+        finally:k.CloseHandle(handle)
+    else:launch()
