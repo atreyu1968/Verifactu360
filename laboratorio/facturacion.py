@@ -8,6 +8,7 @@ from flask import Flask, request, session, abort, redirect, flash, render_templa
 from cryptography.hazmat.primitives.serialization import pkcs12, Encoding
 import aeat360 as aeat
 import envio
+import documentos
 
 DATA=Path(os.environ.get("EDU_DATA","./datos-edu")).resolve()
 MODES={"libre":("Facturación gratuita EDU","LIBRE-EDU-1","G"),"erp":("VeriFactu360 EDU","ERP-EDU-1","V")}
@@ -123,7 +124,7 @@ PAGE="""<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewpor
 {% elif page=='inicio' %}<div class="stats">{% for k,v in counts.items() %}<div class="stat">{{k}}<strong>{{v}}</strong></div>{% endfor %}</div><h3>Gestiones disponibles</h3>{% for label,route in links %}<p><a href="/{{m}}/{{route}}">{{label}}</a></p>{% endfor %}
 {% elif page=='nueva' %}<p>Emisor: {{nombre}} · {{tax}} · Serie {{prefix}}-EDU</p><form method="post"><input type="hidden" name="csrf" value="{{session.csrf}}"><div class="grid"><label>Tipo de factura<select name="kind"><option value="F1">Completa</option>{% if m=='erp' %}<option value="F2">Simplificada</option>{% endif %}</select></label><label>Cliente<select name="client">{% for k,v in clients.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label><label>Concepto<select name="product">{% for k,v in catalog.items() %}<option value="{{k}}">{{v}}</option>{% endfor %}</select></label><label>Unidades<input name="qty" type="number" min="1" max="9999" value="1" required></label><label>Precio unitario (€)<input name="price" type="number" min="0" max="999999" step=".01" value="1000.00" required></label><label>{{tax}} (%)<select name="rate">{% for v in rates %}<option {{'selected' if v==default_rate else ''}}>{{v}}</option>{% endfor %}</select></label></div><p>Al expedir se asigna número y se genera el registro encadenado. No se puede editar después.</p><button>Expedir factura educativa</button></form>
 {% elif page=='facturas' or page=='envios' %}{% if page=='envios' %}<form method="post" action="/{{m}}/conexion"><input type="hidden" name="csrf" value="{{session.csrf}}"><button>{{'Restablecer conexión' if offline else 'Simular desconexión'}}</button></form><form method="post" action="/{{m}}/procesar"><input type="hidden" name="csrf" value="{{session.csrf}}"><button>Procesar cola ahora</button></form><p>La cola se procesa automáticamente cada diez segundos mientras el programa está abierto. Los rechazos bloquean los registros posteriores de la misma cadena.</p>{% endif %}<table><tr><th>Factura</th><th>Cliente</th><th>Estado</th><th>Intentos</th><th>Detalle</th></tr>{% for r in rows %}<tr><td><a href="/{{m}}/detalle/{{r.id}}">{{r.numero}}</a></td><td>{{r.cliente}}</td><td>{{r.estado}}</td><td>{{r.intentos}}</td><td>{{r.detalle}}</td></tr>{% endfor %}</table>
-{% elif page=='detalle' %}<h3>Factura {{row.numero}}</h3><p>{{nombre}} · {{row.empresa}}</p><p>Destinatario: {{row.cliente}}</p><p>Fecha: {{d.FechaExpedicionFactura}}</p><table><tr><th>Concepto</th><th>Unidades</th><th>Precio</th></tr><tr><td>{{row.concepto}}</td><td>{{row.cantidad}}</td><td>{{row.precio}} €</td></tr></table><p>Base: {{d.Base}} € · {{d.Impuesto}} {{d.TipoImpositivo}} %: {{d.CuotaTotal}} €</p><h3>Total: {{d.ImporteTotal}} €</h3><p>Estado: {{row.estado}}</p><div class="no-print"><a href="/{{m}}/xml/{{row.id}}">Descargar registro XML</a>{% if row.respuesta %} · <a href="/{{m}}/respuesta/{{row.id}}">Descargar respuesta</a>{% endif %}<h3>Huella anterior</h3><pre>{{d.Huella or 'Primer registro'}}</pre><h3>Huella propia</h3><pre>{{row.huella}}</pre><h3>Cadena de cálculo</h3><pre>{{hash_text}}</pre><h3>Registro remitido</h3><pre>{{xml}}</pre><h3>Respuesta del receptor</h3><pre>{{response}}</pre></div>
+{% elif page=='detalle' %}<h3>Factura {{row.numero}}</h3><p>{{nombre}} · {{row.empresa}}</p><p>Destinatario: {{row.cliente}}</p><p>Fecha: {{d.FechaExpedicionFactura}}</p><table><tr><th>Concepto</th><th>Unidades</th><th>Precio</th></tr><tr><td>{{row.concepto}}</td><td>{{row.cantidad}}</td><td>{{row.precio}} €</td></tr></table><p>Base: {{d.Base}} € · {{d.Impuesto}} {{d.TipoImpositivo}} %: {{d.CuotaTotal}} €</p><h3>Total: {{d.ImporteTotal}} €</h3><p>Estado: {{row.estado}}</p><div class="no-print"><a href="/{{m}}/pdf/{{row.id}}">Descargar factura PDF y QR</a> · <a href="{{cotejo_link}}">Cotejar en AEAT360 EDU</a> · <a href="/{{m}}/xml/{{row.id}}">Descargar registro XML</a>{% if row.respuesta %} · <a href="/{{m}}/respuesta/{{row.id}}">Descargar respuesta</a>{% endif %}<h3>Huella anterior</h3><pre>{{d.Huella or 'Primer registro'}}</pre><h3>Huella propia</h3><pre>{{row.huella}}</pre><h3>Cadena de cálculo</h3><pre>{{hash_text}}</pre><h3>Registro remitido</h3><pre>{{xml}}</pre><h3>Respuesta del receptor</h3><pre>{{response}}</pre></div>
 {% elif page=='auditoria' %}<table><tr><th>Registro</th><th>Integridad local</th></tr>{% for n,ok in checks %}<tr><td>{{n}}</td><td>{{'Correcta' if ok else 'Alteración detectada'}}</td></tr>{% endfor %}</table><p>Comprobación de las huellas y enlaces locales; no es una auditoría reglamentaria.</p>
 {% elif page=='clientes' %}<table><tr><th>Identificador</th><th>Cliente ficticio</th></tr>{% for k,v in clients.items() %}<tr><td>{{k}}</td><td>{{v}}</td></tr>{% endfor %}</table>{% endif %}</article></main><footer>Administración360 EDU · Piloto local de un operador</footer></body></html>"""
 def view(m,page,heading,**kw):
@@ -185,7 +186,13 @@ def auditoria(m):
 @app.get("/<m>/detalle/<int:fid>")
 def detalle(m,fid):
     r=getrow(m,fid);d=aeat.parse(r["xml"])
-    return view(m,"detalle","Detalle de factura",row=r,d=d,hash_text=aeat.hash_text(d),xml=r["xml"].decode(),response=r["respuesta"].decode() if r["respuesta"] else "Pendiente")
+    return view(m,"detalle","Detalle de factura",row=r,d=d,cotejo_link=documentos.cotejo_url(d),hash_text=aeat.hash_text(d),xml=r["xml"].decode(),response=r["respuesta"].decode() if r["respuesta"] else "Pendiente")
+@app.get("/<m>/pdf/<int:fid>")
+def pdf(m,fid):
+    r=getrow(m,fid)
+    name,_=empresa_info(r["empresa"])
+    raw=documentos.invoice_pdf(r,name)
+    return Response(raw,mimetype="application/pdf",headers={"Content-Disposition":"attachment; filename="+r["numero"]+".pdf"})
 @app.get("/<m>/xml/<int:fid>")
 @app.get("/<m>/respuesta/<int:fid>")
 def download(m,fid):
