@@ -3,6 +3,7 @@ import os, ssl, sqlite3, hashlib, re, ipaddress
 from datetime import datetime, timezone, timedelta, date
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import calculos
+import incidencias
 from pathlib import Path
 from contextlib import closing
 from http.server import HTTPServer, BaseHTTPRequestHandler
@@ -29,10 +30,13 @@ def db():
     c.row_factory=sqlite3.Row
     return c
 def init():
+    incidencias.init(DATA)
     if not (DATA/"ca-cert.pem").is_file() or not (DATA/"laboratorio.sqlite").is_file():
         raise RuntimeError("Inicialice primero Certifica360 EDU.")
     with closing(db()) as c,c:
         c.execute("""CREATE TABLE IF NOT EXISTS registros(id INTEGER PRIMARY KEY,empresa TEXT NOT NULL,sistema TEXT NOT NULL,numero TEXT NOT NULL,fecha TEXT NOT NULL,huella TEXT NOT NULL,xml BLOB NOT NULL,recibido TEXT NOT NULL,UNIQUE(empresa,numero,fecha))""")
+    with closing(db()) as c,c:
+        c.execute("CREATE TABLE IF NOT EXISTS advertencias_edu(empresa TEXT,numero TEXT,fecha TEXT,PRIMARY KEY(empresa,numero,fecha))")
 def tls_files():
     kf,cf=DATA/"aeat-server-key.pem",DATA/"aeat-server.pem"
     if not kf.exists() and not cf.exists():
@@ -139,7 +143,7 @@ def validate(d):
     if d["Huella"] and not HEX.fullmatch(d["Huella"]): raise ValueError("Huella anterior")
     if hash_record(d)!=d["HuellaRegistro"]: raise ValueError("Huella incorrecta")
 def result(status,code,message): return envelope("Respuesta",{"EstadoRegistro":status,"CodigoEDU":code,"Descripcion":message})
-def receive(peer,raw):
+def receive(peer,raw,simulate=False):
     try: empresa=authenticate(peer)
     except Exception: return 403,result("Incorrecto","EDU-AUTH","Certificado no autorizado o revocado")
     try:
@@ -147,12 +151,19 @@ def receive(peer,raw):
     except (ValueError,ET.ParseError,InvalidOperation,UnicodeError) as e:
         return 200,result("Incorrecto","EDU-DATOS",str(e))
     if d["IDEmisorFactura"]!=empresa: return 200,result("Incorrecto","EDU-REP","Certificado de otra empresa")
+    scenario=incidencias.consume(DATA,empresa,d["Sistema"],d.get("IDOperacion",d["NumSerieFactura"])) if simulate else None
+    if scenario=="indisponible":return 503,result("Incorrecto","EDU-SERVICIO","Indisponibilidad temporal simulada")
+    if scenario=="representacion":return 403,result("Incorrecto","EDU-SIM-REP","Autorización insuficiente simulada; sin cambios de permisos")
+    if scenario=="rechazo":return 200,result("Incorrecto","EDU-SIM-RECHAZO","Rechazo controlado de laboratorio; no se ha almacenado")
     with closing(db()) as c,c:
         c.execute("BEGIN IMMEDIATE")
         storage_id=d.get("IDOperacion",d["NumSerieFactura"])
         old=c.execute("SELECT xml FROM registros WHERE empresa=? AND numero=? AND fecha=?",(empresa,storage_id,d["FechaExpedicionFactura"])).fetchone()
         if old:
-            if parse(old["xml"])==d: return 200,result("Correcto","EDU-DUP","Registro ya recibido; reintento idempotente")
+            if parse(old["xml"])==d:
+                warning=c.execute("SELECT 1 FROM advertencias_edu WHERE empresa=? AND numero=? AND fecha=?",(empresa,storage_id,d["FechaExpedicionFactura"])).fetchone()
+                if warning:return 200,result("AceptadoConErrores","EDU-AVISO","Registro ya recibido con advertencia educativa")
+                return 200,result("Correcto","EDU-DUP","Registro ya recibido; reintento idempotente")
             return 200,result("Incorrecto","EDU-CONFLICTO","Identificador ya registrado con otros datos")
         if "IDOperacion" in d:
             original=c.execute("SELECT xml FROM registros WHERE empresa=? AND sistema=? AND numero=? AND fecha=?",(empresa,d["Sistema"],d["NumSerieFactura"],d["FechaExpedicionFactura"])).fetchone()
@@ -175,6 +186,10 @@ def receive(peer,raw):
         last=c.execute("SELECT huella FROM registros WHERE empresa=? AND sistema=? ORDER BY id DESC LIMIT 1",(empresa,d["Sistema"])).fetchone()
         if d["Huella"]!=(last["huella"] if last else ""): return 200,result("Incorrecto","EDU-CADENA","Referencia anterior no coincide")
         c.execute("INSERT INTO registros(empresa,sistema,numero,fecha,huella,xml,recibido) VALUES (?,?,?,?,?,?,?)",(empresa,d["Sistema"],storage_id,d["FechaExpedicionFactura"],d["HuellaRegistro"],raw,now().isoformat()))
+        if scenario=="advertencia":
+            c.execute("INSERT INTO advertencias_edu VALUES (?,?,?)",(empresa,storage_id,d["FechaExpedicionFactura"]))
+    if scenario=="respuesta_perdida":return 0,b""
+    if scenario=="advertencia":return 200,result("AceptadoConErrores","EDU-AVISO","Registro almacenado con advertencia educativa simulada")
     return 200,result("Correcto","EDU-OK","Registro de laboratorio aceptado")
 class Handler(BaseHTTPRequestHandler):
     def setup(self):
@@ -187,7 +202,10 @@ class Handler(BaseHTTPRequestHandler):
             n=int(self.headers.get("Content-Length","0"))
             if not 0<n<=65536: raise ValueError()
         except ValueError: return self.send_xml(400,result("Incorrecto","EDU-TAM","Tamaño inválido"))
-        status,raw=receive(self.connection.getpeercert(binary_form=True),self.rfile.read(n))
+        status,raw=receive(self.connection.getpeercert(binary_form=True),self.rfile.read(n),simulate=True)
+        if status==0:
+            self.close_connection=True
+            return
         self.send_xml(status,raw)
     def do_GET(self):
         try: empresa=authenticate(self.connection.getpeercert(binary_form=True))
