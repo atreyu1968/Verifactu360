@@ -1,0 +1,75 @@
+import io, os, tempfile, threading, unittest
+from pathlib import Path
+from unittest.mock import patch
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+from cryptography.hazmat.primitives.serialization import pkcs12
+from cryptography.x509.oid import NameOID
+import app as lab
+import aeat360 as aeat
+import facturacion as f
+import envio
+
+class Billing(unittest.TestCase):
+    def setUp(self):
+        self.temp=tempfile.TemporaryDirectory()
+        self.old=(lab.DATA,aeat.DATA,f.DATA,os.environ.get("EDU_CA_PASSWORD"))
+        lab.DATA=aeat.DATA=f.DATA=Path(self.temp.name)
+        os.environ["EDU_CA_PASSWORD"]="educativo-solo-pruebas-123"
+        lab.init();_,ca=lab.ca()
+        key=rsa.generate_private_key(public_exponent=65537,key_size=2048)
+        csr=x509.CertificateSigningRequestBuilder().subject_name(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME,"SOLICITUD EDU")])).sign(key,hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+        with lab.tx() as c:
+            c.execute("INSERT INTO solicitudes(id,empresa,tipo,csr,estado,creado) VALUES (?,?,?,?,?,?)",("SOL-EDU-TEST","EMP-EDU-0001","representante",csr,"Acreditado",lab.now().isoformat()))
+            cert=lab.issue(c,lab.getrow(c,"SOL-EDU-TEST"))
+        self.pw=b"password-edu"
+        self.p12=pkcs12.serialize_key_and_certificates(b"EDU",key,cert,[ca],serialization.BestAvailableEncryption(self.pw))
+        self.server=aeat.server(port=0)
+        self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
+        self.send=envio.send
+        self.patcher=patch.object(envio,"send",side_effect=lambda *a,**k:self.send(*a,port=self.server.server_port,**k));self.patcher.start()
+        f.credential=None;f.offline=False;f.init()
+        f.app.config["TESTING"]=True
+        self.client=f.app.test_client();self.client.get("/erp")
+        with self.client.session_transaction() as s:self.csrf=s["csrf"]
+    def tearDown(self):
+        self.patcher.stop();self.server.shutdown();self.server.server_close();self.thread.join()
+        f.credential=None;f.offline=False
+        lab.DATA,aeat.DATA,f.DATA,old=self.old
+        if old is None:os.environ.pop("EDU_CA_PASSWORD",None)
+        else:os.environ["EDU_CA_PASSWORD"]=old
+        self.temp.cleanup()
+    def post(self,url,**data):return self.client.post(url,data={"csrf":self.csrf,**data})
+    def rows(self):
+        with f.tx() as c:return c.execute("SELECT * FROM facturas ORDER BY id").fetchall()
+    def test_graphical_cycle(self):
+        self.assertEqual(self.post("/erp/certificado",p12=(io.BytesIO(self.p12),"edu.p12"),password=self.pw.decode()).status_code,302)
+        self.assertIsNotNone(f.credential)
+        self.assertIn(b"Emisi",self.client.get("/erp/nueva").data)
+        f.offline=True
+        for mode,kind in [("erp","F1"),("erp","F2"),("libre","F1")]:
+            r=self.post("/"+mode+"/nueva",client="CLI-EDU-01",product="S01",qty="1",price="1000.00",rate="7",kind=kind)
+            self.assertIn("/detalle/",r.location)
+            self.assertEqual(self.client.get(r.location).status_code,200)
+        self.assertEqual(len(self.rows()),3)
+        f.process();self.assertTrue(all(r["estado"]=="Pendiente" for r in self.rows()))
+        f.offline=False;f.process()
+        self.assertTrue(all(r["estado"]=="Aceptada" for r in self.rows()))
+        r1,r2,r3=self.rows()
+        self.assertEqual(aeat.parse(r2["xml"])["Huella"],r1["huella"])
+        self.assertEqual(aeat.parse(r3["xml"])["Huella"],"")
+        self.assertEqual(aeat.parse(r1["xml"])["ImporteTotal"],"1070.00")
+        self.assertTrue(all(ok for _,ok in f.audit("EMP-EDU-0001","erp")))
+        self.assertEqual(self.client.get("/erp/xml/"+str(r1["id"])).data,r1["xml"])
+        self.assertEqual(self.client.get("/libre/xml/"+str(r1["id"])).status_code,404)
+        self.assertEqual(self.client.get("/erp/respuesta/"+str(r1["id"])).status_code,200)
+        self.assertEqual(self.client.get("/erp/auditoria").status_code,200)
+        self.assertEqual(self.client.get("/erp/clientes").status_code,200)
+        self.assertEqual(self.client.get("/libre/envios").status_code,200)
+        with self.assertRaises(ValueError):f.emit("libre","CLI-EDU-01","S01","1","1.00","7","F2")
+        with lab.tx() as c:c.execute("UPDATE solicitudes SET estado='Revocado',revocado=? WHERE id=?",(lab.now().isoformat(),"SOL-EDU-TEST"))
+        with self.assertRaises(PermissionError):f.emit("erp","CLI-EDU-01","S01","1","1.00","7","F1")
+    def test_csrf(self):
+        self.assertEqual(self.client.post("/erp/conexion").status_code,403)
+if __name__=="__main__":unittest.main()
