@@ -19,7 +19,11 @@ Abrir http://127.0.0.1:8765/ . Para el primer arranque se crean una base SQLite 
 
 Linux: utilizar `python3 -m venv .venv`, `.venv/bin/python -m pip install -r requirements.txt`, `read -rs EDU_CA_PASSWORD; export EDU_CA_PASSWORD`, y `.venv/bin/python app.py`.
 
-## Procedimiento de práctica
+## Procedimiento gráfico (recomendado)
+
+Una vez iniciado Certifica360, haga doble clic en `Configurador360.bat` (Windows). El asistente genera una CSR local, abre la sede de solicitud y acreditación, obtiene el certificado, valida la CRL y crea el archivo P12 cifrado. Véase [CONFIGURADOR.md](CONFIGURADOR.md). La instalación inicial y el arranque de los servicios todavía requieren la preparación del entorno virtual.
+
+## Procedimiento de práctica mediante terminal
 
 1. Abrir Empresa360 y seleccionar la empresa ficticia inicial o crear otra.
 2. En un segundo terminal, ejecutar `python cliente.py solicitud` usando el intérprete del entorno virtual. Se crearán una clave privada local cifrada y una CSR.
@@ -35,7 +39,7 @@ Linux: utilizar `python3 -m venv .venv`, `.venv/bin/python -m pip install -r req
 - Es una aplicación local de un único operador, con roles representados por pantallas; no hay autenticación multiusuario ni separación de roles real.
 - CA de un solo nivel, en línea y cifrada; no es aún la PKI raíz fuera de línea + intermedia de la arquitectura definitiva.
 - Certificados de autenticación de cliente con identificadores ficticios; no cualificados ni utilizables en trámites reales.
-- No hay aún renovación, OCSP, SOAP, integración con el ERP, HTTPS/mTLS ni modo producción.
+- Existe renovación educativa con nueva solicitud y acreditación, y un receptor SOAP educativo separado con mTLS. No hay OCSP, renovación remota autenticada ni modo producción.
 - Los registros de auditoría SQLite son de seguimiento, no constituyen una auditoría inalterable reglamentaria.
 - La CA no realiza ninguna solicitud de red externa. El servidor escucha exclusivamente en loopback.
 - Conservar una copia cifrada de datos-edu y la contraseña de CA por separado. No subirlos al repositorio.
