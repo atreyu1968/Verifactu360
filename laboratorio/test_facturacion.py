@@ -13,6 +13,7 @@ import envio
 import cotejo360 as cotejo
 import documentos
 import gestion, calculos
+import incidencias
 from urllib.parse import urlparse, parse_qs
 
 class Billing(unittest.TestCase):
@@ -194,6 +195,46 @@ class Billing(unittest.TestCase):
         d["LineasEDU"]=d["LineasEDU"].replace("Cuadernos","Papel")
         with self.assertRaises(ValueError):aeat.validate(d)
         with self.assertRaises(ValueError):f.rectify("erp",fid,"R1","I","900.00")
+    def test_incidencias(self):
+        f.install_cert(self.p12,self.pw)
+        e="EMP-EDU-0001";system=f.MODES["erp"][1]
+        self.assertEqual(self.client.get("/erp/incidencias").status_code,200)
+        fid=f.emit("erp","CLI-EDU-01","S01","1","1000.00","7","F1")
+        original=self.rows()[0]["xml"]
+        self.assertEqual(self.post("/erp/incidencias",action="arm",case="indisponible").status_code,302)
+        f.process();self.assertEqual(self.rows()[0]["estado"],"Pendiente")
+        self.assertIn("EDU-SERVICIO",self.rows()[0]["detalle"])
+        incidencias.arm(f.DATA,e,system,"respuesta_perdida")
+        f.process();self.assertEqual(self.rows()[0]["estado"],"Pendiente")
+        args={k:v[0] for k,v in parse_qs(urlparse(documentos.cotejo_url(aeat.parse(original))).query).items()}
+        self.assertEqual(cotejo.lookup(**args),"found")
+        f.process();self.assertEqual(self.rows()[0]["estado"],"Aceptada")
+        self.assertIn("EDU-DUP",self.rows()[0]["detalle"])
+        self.assertEqual(self.rows()[0]["xml"],original)
+        with f.tx() as c:
+            attempts=c.execute("SELECT * FROM intentos_edu WHERE factura=? ORDER BY id",(fid,)).fetchall()
+        self.assertEqual([a["http"] for a in attempts],[503,None,200])
+        self.assertEqual(self.client.get("/erp/intentos/"+str(fid)).status_code,200)
+        fid2=f.emit("erp","CLI-EDU-01","S01","1","100.00","7","F1")
+        incidencias.arm(f.DATA,e,system,"advertencia")
+        f.process();self.assertEqual(self.rows()[1]["estado"],"Aceptada")
+        self.assertIn("EDU-AVISO",self.rows()[1]["detalle"])
+        status,body=envio.send(self.rows()[1]["xml"],self.p12,self.pw,aeat.DATA/"aeat-server.pem")
+        self.assertEqual(aeat.parse(body,"Respuesta")["EstadoRegistro"],"AceptadoConErrores")
+        fid3=f.emit("erp","CLI-EDU-01","S01","1","200.00","7","F1")
+        fid4=f.emit("erp","CLI-EDU-01","S01","1","300.00","7","F1")
+        incidencias.arm(f.DATA,e,system,"rechazo");f.process()
+        self.assertEqual([r["estado"] for r in self.rows()][2:],["Rechazada","Pendiente"])
+        self.assertEqual(self.post("/erp/reintentar/"+str(fid3)).status_code,302)
+        f.process();self.assertTrue(all(r["estado"]=="Aceptada" for r in self.rows()))
+        fid5=f.emit("erp","CLI-EDU-01","S01","1","400.00","7","F1")
+        incidencias.arm(f.DATA,e,system,"representacion");f.process()
+        self.assertEqual(self.rows()[4]["estado"],"Pendiente")
+        self.assertIn("EDU-SIM-REP",self.rows()[4]["detalle"])
+        f.process();self.assertEqual(self.rows()[4]["estado"],"Aceptada")
+        self.assertTrue(all(ok for _,ok in f.audit(e,"erp")))
+        self.assertEqual(incidencias.status(f.DATA,e,system)[0],None)
+        self.assertEqual(self.post("/erp/reintentar/"+str(fid5)).status_code,409)
     def test_csrf(self):
         self.assertEqual(self.client.post("/erp/conexion").status_code,403)
 if __name__=="__main__":unittest.main()
