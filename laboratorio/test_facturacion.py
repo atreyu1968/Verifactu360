@@ -14,6 +14,8 @@ import cotejo360 as cotejo
 import documentos
 import gestion, calculos
 import incidencias
+import noverifactu as nv
+import zipfile
 from urllib.parse import urlparse, parse_qs
 
 class Billing(unittest.TestCase):
@@ -235,6 +237,37 @@ class Billing(unittest.TestCase):
         self.assertTrue(all(ok for _,ok in f.audit(e,"erp")))
         self.assertEqual(incidencias.status(f.DATA,e,system)[0],None)
         self.assertEqual(self.post("/erp/reintentar/"+str(fid5)).status_code,409)
+    def test_noverifactu(self):
+        f.install_cert(self.p12,self.pw)
+        ca_client=lab.app.test_client()
+        with patch.object(nv.cfg,"local_get",side_effect=lambda path:ca_client.get(path).data):
+            self.assertEqual(self.client.get("/no-vf").status_code,200)
+            self.assertEqual(self.post("/no-vf/expedir",client="CLI-EDU-01",base="1000.00",rate="7").status_code,302)
+            self.assertEqual(self.post("/no-vf/expedir",client="CLI-EDU-02",base="200.00",rate="7").status_code,302)
+            self.assertEqual(len(self.rows()),0)
+            f.process()
+            with aeat.db() as c:self.assertEqual(c.execute("SELECT COUNT(*) FROM registros").fetchone()[0],0)
+            checks=nv.audit(f)
+            self.assertEqual(len(checks),4)
+            self.assertTrue(all(r["valida"] for r in checks))
+            raw=self.client.get("/no-vf/xml/factura/1").data
+            self.assertIn(b"SignatureValue",raw)
+            self.assertIn(b"1070.00",raw)
+            response=self.post("/no-vf/exportar")
+            self.assertEqual(response.status_code,200)
+            with zipfile.ZipFile(io.BytesIO(response.data)) as z:
+                self.assertEqual(set(z.namelist()),{"LEEME.txt","ca.pem","crl.pem","informe.json","factura/000001.xml","factura/000002.xml","evento/000001.xml","evento/000002.xml","evento/000003.xml","evento/000004.xml"})
+                self.assertEqual(z.read("factura/000001.xml"),raw)
+                self.assertNotIn(b"PRIVATE KEY",z.read("ca.pem"))
+            with nv.tx(f.DATA) as c:
+                c.execute("UPDATE archivo SET xml=? WHERE clase='factura' AND seq=1",(raw.replace(b"1070.00",b"1071.00",1),))
+            self.assertTrue(any(not r["integridad"] for r in nv.audit(f)))
+            with nv.tx(f.DATA) as c:
+                c.execute("DELETE FROM archivo WHERE clase='factura' AND seq=1")
+            checks=nv.audit(f)
+            self.assertTrue(any(not r["integridad"] for r in checks if r["clase"]=="factura"))
+        f.credential=None
+        self.assertEqual(self.client.get("/no-vf/xml/factura/1").status_code,403)
     def test_csrf(self):
         self.assertEqual(self.client.post("/erp/conexion").status_code,403)
 if __name__=="__main__":unittest.main()
